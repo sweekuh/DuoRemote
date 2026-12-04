@@ -41,6 +41,11 @@ final class InputController {
     }
 
     private func handle(_ intent: TouchIntent) {
+        // Observing: zoom and pan still work locally; anything that would reach the Mac is dropped.
+        if intent.reachesMac, !session.canSendInput {
+            session.noteBlockedInput()
+            return
+        }
         let vp = session.viewport
         switch intent {
         case let .pointerDelta(d, speed):
@@ -131,4 +136,15 @@ final class InputController {
 
 extension CGVector {
     var length: CGFloat { (dx * dx + dy * dy).squareRoot() }
+}
+
+extension TouchIntent {
+    /// Sends something to the Mac (or moves the pointer that will). Releases don't count:
+    /// a held button must always be able to come back up.
+    var reachesMac: Bool {
+        switch self {
+        case .pointerDelta, .pointerAt, .click, .buttonDown, .grabbed, .scroll, .scrollEnded: true
+        case .buttonUp, .zoom, .pan, .panEnded: false
+        }
+    }
 }

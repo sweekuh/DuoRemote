@@ -331,6 +331,41 @@ private extension View {
     }
 }
 
+/// Always-visible Observe/Control switch. Every connection starts observing; control waits for a
+/// frame from this connection, so the first tap that reaches the Mac is aimed at what's on screen.
+private struct ControlModePill: View {
+    let session: VNCSession
+
+    private var controlling: Bool { session.gate.mode == .control }
+    private var ready: Bool { session.gate.hasFreshFrame }
+
+    var body: some View {
+        Button {
+            if controlling { session.observe() } else { session.requestControl() }
+        } label: {
+            Label(title, systemImage: controlling ? "hand.point.up.left.fill" : "eye")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(controlling ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
+        .glassEffect(.regular, in: .capsule)
+        .disabled(!controlling && !ready)
+        .symbolEffect(.bounce, value: session.lastBlockedInput)
+        .accessibilityLabel(controlling ? "Stop controlling the Mac" : "Control the Mac")
+        .accessibilityValue(controlling ? "Controlling" : ready ? "Observing" : "Waiting for the screen")
+        .accessibilityHint(controlling ? "Taps and typing stop reaching the Mac."
+                                       : "Taps, typing and scrolling will reach the Mac.")
+    }
+
+    private var title: String {
+        if controlling { return "Controlling" }
+        return ready ? "Observing · tap to control" : "Waiting for screen…"
+    }
+}
+
 /// Status overlay and the collapsed-bar button. Both stay on the larger side of any fold.
 private struct FloatingChrome: View {
     let session: VNCSession
@@ -345,6 +380,13 @@ private struct FloatingChrome: View {
             ZStack(alignment: .topLeading) {
                 status
                     .position(x: region.midX, y: region.midY)
+                if session.status == .connected {
+                    ControlModePill(session: session)
+                        .padding([.top, .trailing], 12)
+                        .frame(width: region.width, height: region.height, alignment: .topTrailing)
+                        .offset(x: region.minX, y: region.minY)
+                        .transition(.opacity)
+                }
                 if barCollapsed {
                     Button("Show keys", systemImage: "keyboard.chevron.compact.up") {
                         withAnimation(.snappy) { barCollapsed = false }

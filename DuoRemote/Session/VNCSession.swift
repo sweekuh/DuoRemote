@@ -47,6 +47,12 @@ final class VNCSession {
     var inputMode: InputMode = UserDefaults.standard.string(forKey: "defaultInputMode").flatMap(InputMode.init(rawValue:)) ?? .trackpad
     let modifiers = ModifierState()
     let isDemo: Bool
+    /// Observe or control. Input reaches the Mac only in control, and only once this connection
+    /// has drawn a frame, so nothing is sent at a screen the user hasn't seen.
+    private(set) var gate = ControlGate()
+    /// Last time input was dropped because the session was observing (throttled). The chrome
+    /// nudges its Observe/Control switch when it changes.
+    private(set) var lastBlockedInput: Date?
 
     /// The Mac's cursor is the text I-beam (heuristic from its shape).
     private(set) var cursorIsTextBeam = false
@@ -103,6 +109,7 @@ final class VNCSession {
             pointer = CGPoint(x: box.size.width / 2, y: box.size.height / 2)
         }
         status = .connected
+        gate = .unlocked
     }
 
     /// A session on a generated test pattern, no network. For layout checks and screenshots.
@@ -131,6 +138,8 @@ final class VNCSession {
                  log: (@Sendable (String) -> Void)? = nil) {
         guard !isDemo else { return }
         tearDown()
+        gate.connectionStarted()
+        modifiers.reset()
         self.log = log
         let settings = VNCConnection.Settings(isDebugLoggingEnabled: false,
                                               hostname: address ?? hostname,
@@ -167,6 +176,8 @@ final class VNCSession {
     func block(_ failure: Failure) {
         guard !isDemo else { return }
         tearDown()
+        gate.connectionEnded()
+        modifiers.reset()
         status = .disconnected(failure)
     }
 
@@ -198,11 +209,22 @@ final class VNCSession {
             connection?.delegate = nil
             connection = nil
             bridge = nil
+            gate.connectionEnded()
+            invalidatePendingInput()
         }
+    }
+
+    /// The first framebuffer update since this connection began or the framebuffer was resized.
+    func bridgeDidReceiveFrame(_ b: ConnectionBridge) {
+        guard b === bridge else { return }
+        gate.frameArrived()
     }
 
     func bridge(_ b: ConnectionBridge, didSetFramebuffer box: SurfaceBox) {
         guard b === bridge else { return }
+        // A new or resized framebuffer: input waits for a frame drawn at the new geometry.
+        gate.geometryChanged()
+        invalidatePendingInput()
         let firstFrame = surface == nil
         surface = box
         framebufferSize = box.size
@@ -231,6 +253,7 @@ final class VNCSession {
 
     /// Moves the local pointer; the move is sent on the next `flushPointer()` (once per frame).
     func movePointer(to p: CGPoint) {
+        guard canSendInput else { noteBlockedInput(); return }
         pointer = viewport.clampToContent(p)
         pendingMove = true
     }
@@ -238,11 +261,13 @@ final class VNCSession {
     func flushPointer() {
         guard pendingMove else { return }
         pendingMove = false
+        guard canSendInput else { return }
         let (x, y) = wirePointer
         connection?.mouseMove(x: x, y: y)
     }
 
     func click(_ button: VNCMouseButton) {
+        guard canSendInput else { noteBlockedInput(); return }
         buttonDown(button)
         buttonUp(button)
         if button == .left, autoCompose, autoComposeArmed { checkForTextClick() }
@@ -273,6 +298,7 @@ final class VNCSession {
 
     /// Presses a mouse button with the latched/locked modifiers held until `buttonUp`.
     func buttonDown(_ button: VNCMouseButton) {
+        guard canSendInput else { noteBlockedInput(); return }
         flushPointer()
         heldModifiers = modifiers.consume()
         heldModifiers.forEach { connection?.keyDown($0) }
@@ -283,7 +309,9 @@ final class VNCSession {
         clickObserver?(pointer)
     }
 
+    /// Always goes out for a held button, even after control ends, so nothing stays pressed.
     func buttonUp(_ button: VNCMouseButton) {
+        guard heldButton != nil else { return }
         flushPointer()
         let (x, y) = wirePointer
         connection?.mouseButtonUp(button, x: x, y: y)
@@ -295,6 +323,7 @@ final class VNCSession {
 
     func scroll(_ wheel: VNCMouseWheel, steps: UInt32) {
         guard steps > 0 else { return }
+        guard canSendInput else { noteBlockedInput(); return }
         flushPointer()
         let (x, y) = wirePointer
         connection?.mouseWheel(wheel, x: x, y: y, steps: steps)
@@ -308,10 +337,46 @@ final class VNCSession {
         if let heldButton { buttonUp(heldButton) }
     }
 
+    // MARK: Observe / control
+
+    var canSendInput: Bool { gate.allowsInput(connected: status == .connected) }
+
+    /// Switches to control if connected and this connection has drawn a frame.
+    @discardableResult
+    func requestControl() -> Bool {
+        gate.requestControl(connected: status == .connected)
+    }
+
+    func observe() {
+        gate.observe()
+        invalidatePendingInput()
+    }
+
+    /// Releases a held button and drops an unsent pointer move.
+    func dropPointerInput() {
+        releaseHeldInput()
+        pendingMove = false
+    }
+
+    /// Drops everything in flight, latched modifiers included.
+    func invalidatePendingInput() {
+        dropPointerInput()
+        modifiers.reset()
+    }
+
+    func noteBlockedInput() {
+        if let last = lastBlockedInput, Date.now.timeIntervalSince(last) < 1.5 { return }
+        lastBlockedInput = .now
+    }
+
     // MARK: Keyboard
 
-    /// Raw key events (hardware keyboard). No sticky modifiers applied.
-    func keyDown(_ key: VNCKeyCode) { connection?.keyDown(key) }
+    /// Raw key events (hardware keyboard). No sticky modifiers applied. Key-ups always go out,
+    /// so a key can't stay down on the Mac.
+    func keyDown(_ key: VNCKeyCode) {
+        guard canSendInput else { noteBlockedInput(); return }
+        connection?.keyDown(key)
+    }
     func keyUp(_ key: VNCKeyCode) { connection?.keyUp(key) }
 
     /// Down + up, wrapped in the latched/locked modifiers.
@@ -327,6 +392,7 @@ final class VNCSession {
     }
 
     private func withModifiers(_ body: (VNCConnection) -> Void) {
+        guard canSendInput else { noteBlockedInput(); return }
         let mods = modifiers.consume()
         guard let c = connection else { return }
         mods.forEach { c.keyDown($0) }
@@ -343,6 +409,11 @@ final class VNCSession {
         // Never submit: drop trailing line breaks, and type inner ones as Shift-Return (a soft
         // line break in chat and web apps, an ordinary newline in editors).
         let lines = KeyMapping.pasteLines(text)
+        guard canSendInput else {
+            noteBlockedInput()
+            note("paste to Mac: nothing sent — observing")
+            return
+        }
         guard !lines.isEmpty, let c = connection else {
             note("paste to Mac: nothing sent\(connection == nil ? " — not connected" : "")")
             return
@@ -358,6 +429,7 @@ final class VNCSession {
 
     /// Types text without applying the sticky modifiers (compose box).
     func typeRaw(_ text: String) {
+        guard canSendInput else { noteBlockedInput(); return }
         guard let c = connection else { return }
         KeyMapping.keyCodes(for: text).forEach(c.tap)
     }
@@ -400,6 +472,53 @@ final class VNCSession {
         viewport.zoomToActualPixels(around: pointer)
         display?.viewportDidChange()
     }
+}
+
+/// Observe vs control, and whether the current connection has drawn a frame at its current
+/// geometry. Every connection starts observing; control is an explicit choice that needs a fresh
+/// frame, and losing the connection ends it.
+nonisolated struct ControlGate: Equatable, Sendable {
+    enum Mode: Equatable, Sendable { case observe, control }
+
+    private(set) var mode: Mode = .observe
+    private(set) var hasFreshFrame = false
+
+    /// For the demo session, which has no Mac to protect.
+    static var unlocked: ControlGate {
+        var g = ControlGate()
+        g.frameArrived()
+        g.requestControl(connected: true)
+        return g
+    }
+
+    func allowsInput(connected: Bool) -> Bool {
+        connected && mode == .control && hasFreshFrame
+    }
+
+    /// True if control was granted.
+    @discardableResult
+    mutating func requestControl(connected: Bool) -> Bool {
+        guard connected, hasFreshFrame else { return false }
+        mode = .control
+        return true
+    }
+
+    mutating func observe() { mode = .observe }
+
+    mutating func connectionStarted() {
+        mode = .observe
+        hasFreshFrame = false
+    }
+
+    mutating func connectionEnded() {
+        mode = .observe
+        hasFreshFrame = false
+    }
+
+    /// The Mac's framebuffer was created or resized: wait for a frame at the new size.
+    mutating func geometryChanged() { hasFreshFrame = false }
+
+    mutating func frameArrived() { hasFreshFrame = true }
 }
 
 extension UIPasteboard {

@@ -76,3 +76,23 @@ struct TouchInterpreterTests {
         #expect(InputController.gain(speed: 5000) == 2.5)
     }
 }
+
+@MainActor
+struct TouchIntentGateTests {
+    @Test func releasesAndLocalViewChangesNeverReachTheMac() {
+        #expect(!TouchIntent.buttonUp.reachesMac)
+        #expect(!TouchIntent.zoom(factor: 2, anchor: .zero).reachesMac)
+        #expect(!TouchIntent.pan(CGVector(dx: 1, dy: 1)).reachesMac)
+        #expect(!TouchIntent.panEnded(velocity: .zero).reachesMac)
+    }
+
+    @Test func pointerClicksAndScrollsReachTheMac() {
+        #expect(TouchIntent.click(.left, at: nil).reachesMac)
+        #expect(TouchIntent.buttonDown(at: nil).reachesMac)
+        #expect(TouchIntent.pointerAt(.zero).reachesMac)
+        #expect(TouchIntent.pointerDelta(CGVector(dx: 1, dy: 0), speed: 10).reachesMac)
+        #expect(TouchIntent.scroll(CGVector(dx: 0, dy: 4)).reachesMac)
+        #expect(TouchIntent.scrollEnded(velocity: .zero).reachesMac)
+        #expect(TouchIntent.grabbed.reachesMac)
+    }
+}

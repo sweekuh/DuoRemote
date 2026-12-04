@@ -22,6 +22,7 @@ final class RemoteCanvasView: UIView, SessionDisplay {
     private var needsRender = true
     private var touchIDs: [ObjectIdentifier: Int] = [:]
     private var nextTouchID = 0
+    private var laidOutSize: CGSize = .zero
     private let grabHaptic = UIImpactFeedbackGenerator(style: .medium)
     private let clickHaptic = UIImpactFeedbackGenerator(style: .light)
 
@@ -104,6 +105,10 @@ final class RemoteCanvasView: UIView, SessionDisplay {
         // that's on screen reclaims the viewport if whoever held it has gone.
         if session.display == nil, window != nil { session.display = self }
         guard session.display === self else { return }
+        if bounds.size != laidOutSize {
+            if laidOutSize != .zero { abandonTouches() }
+            laidOutSize = bounds.size
+        }
         session.viewport.setBounds(bounds.size, insets: obscuredInsets, displayScale: scale)
         // Never draw from layout: a fold or rotation lays out many times in a row, and each draw
         // can block waiting for a drawable. The display link draws once per frame instead.
@@ -344,6 +349,15 @@ final class RemoteCanvasView: UIView, SessionDisplay {
     func markActive() {
         lastActivity = CACurrentMediaTime()
         needsRender = true
+    }
+
+    /// The canvas changed size (rotation, fold) under the fingers. Touches in progress are
+    /// forgotten (ignored until lifted) so a finger mid-gesture can't land as a click elsewhere.
+    private func abandonTouches() {
+        touchIDs.removeAll()
+        input.stopMomentum()
+        input.handle(interpreter.cancel())
+        session.dropPointerInput()
     }
 
     private func feed(_ event: UIEvent?, ending: Set<UITouch>) {

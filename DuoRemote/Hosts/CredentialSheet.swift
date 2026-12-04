@@ -10,7 +10,8 @@ struct CredentialSheet: View {
 
     @State private var username: String
     @State private var password = ""
-    @State private var saveInKeychain = true
+    /// Opt-in: a password is kept only when the user chooses to.
+    @State private var saveInKeychain = false
     @State private var allowOutside: Bool
     private let outsideAddress: String?
 

@@ -31,6 +31,10 @@ nonisolated final class ConnectionBridge: NSObject, VNCConnectionDelegate, VNCCo
     private let log: (@Sendable (String) -> Void)?
     /// Set when the Mac asked for a kind of sign-in we won't answer.
     private let refusedAuth = OSAllocatedUnfairLock(initialState: false)
+    /// The main actor has been told a frame arrived since the framebuffer was (re)created.
+    /// Reset and set on the library's thread, so the "set framebuffer" hop always precedes
+    /// the "frame arrived" hop it belongs to.
+    private let reportedFrame = OSAllocatedUnfairLock(initialState: false)
     /// Main-actor-only; touched inside main hops.
     nonisolated(unsafe) weak var session: VNCSession?
 
@@ -97,6 +101,11 @@ nonisolated final class ConnectionBridge: NSObject, VNCConnectionDelegate, VNCCo
     func connection(_ connection: VNCConnection, didUpdateFramebuffer framebuffer: VNCFramebuffer,
                     x: UInt16, y: UInt16, width: UInt16, height: UInt16) {
         dirty.set()
+        let first = reportedFrame.withLock { reported in
+            defer { reported = true }
+            return !reported
+        }
+        if first { onMain { session, bridge in session.bridgeDidReceiveFrame(bridge) } }
     }
 
     func connection(_ connection: VNCConnection, didUpdateCursor cursor: VNCCursor) {
@@ -117,6 +126,7 @@ nonisolated final class ConnectionBridge: NSObject, VNCConnectionDelegate, VNCCo
         guard let surface = framebuffer.ioSurface else { return }
         let box = SurfaceBox(surface: surface, size: size)
         dirty.set()
+        reportedFrame.withLock { $0 = false }
         onMain { session, bridge in session.bridge(bridge, didSetFramebuffer: box) }
     }
 }

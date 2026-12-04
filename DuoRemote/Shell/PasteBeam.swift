@@ -23,6 +23,8 @@ extension VNCSession {
     /// iOS's own "Allow Paste" prompt. Multi-line or long text waits in `pendingPaste` for the
     /// shell to confirm.
     func pasteClipboard() {
+        // Observing: don't even read the iPhone's clipboard.
+        guard canSendInput else { noteBlockedInput(); return }
         guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
         if KeyMapping.pasteNeedsConfirmation(KeyMapping.pasteLines(text)) {
             pendingPaste = text

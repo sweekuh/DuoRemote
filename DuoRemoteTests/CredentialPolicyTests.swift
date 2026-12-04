@@ -100,3 +100,44 @@ struct CredentialPolicyTests {
         #expect(VNCCredentialLimit.fits("correct horse battery staple"))
     }
 }
+
+struct ControlGateTests {
+    @Test func startsObservingWithoutAFrame() {
+        let g = ControlGate()
+        #expect(g.mode == .observe)
+        #expect(!g.allowsInput(connected: true))
+    }
+
+    @Test func controlNeedsAFreshFrameAndAConnection() {
+        var g = ControlGate()
+        #expect(!g.requestControl(connected: true))
+        g.frameArrived()
+        #expect(!g.requestControl(connected: false))
+        #expect(g.requestControl(connected: true))
+        #expect(g.allowsInput(connected: true))
+        #expect(!g.allowsInput(connected: false))
+    }
+
+    @Test func reconnectNeverRestoresControlByItself() {
+        var g = ControlGate.unlocked
+        g.connectionEnded()
+        #expect(g.mode == .observe)
+        g.connectionStarted()
+        g.frameArrived()
+        #expect(!g.allowsInput(connected: true))
+    }
+
+    @Test func resizeWaitsForAFrameAtTheNewSize() {
+        var g = ControlGate.unlocked
+        g.geometryChanged()
+        #expect(!g.allowsInput(connected: true))
+        g.frameArrived()
+        #expect(g.allowsInput(connected: true))
+    }
+
+    @Test func observeStopsInput() {
+        var g = ControlGate.unlocked
+        g.observe()
+        #expect(!g.allowsInput(connected: true))
+    }
+}
