@@ -110,10 +110,13 @@ struct ControlGateTests {
 
     @Test func controlNeedsAFreshFrameAndAConnection() {
         var g = ControlGate()
-        #expect(!g.requestControl(connected: true))
+        let beforeFrame = g.requestControl(connected: true)
+        #expect(!beforeFrame)
         g.frameArrived()
-        #expect(!g.requestControl(connected: false))
-        #expect(g.requestControl(connected: true))
+        let whileDisconnected = g.requestControl(connected: false)
+        #expect(!whileDisconnected)
+        let granted = g.requestControl(connected: true)
+        #expect(granted)
         #expect(g.allowsInput(connected: true))
         #expect(!g.allowsInput(connected: false))
     }
