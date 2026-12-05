@@ -15,6 +15,7 @@ struct LaptopDeck: View {
     @Binding var composeShown: Bool
     var bottomInset: CGFloat = 0
     @State private var touches = TrackpadTouches()
+    @State private var confirmDisconnect = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -74,11 +75,13 @@ struct LaptopDeck: View {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     SessionMenu(session: session, coordinator: coordinator)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 44, height: 44)
                         .glassEffect(.regular.interactive(), in: .circle)
                     DeckIconButton(systemImage: "rectangle.portrait.and.arrow.right", label: "Disconnect", tint: .red) {
-                        coordinator.disconnect()
+                        confirmDisconnect = true
                     }
+                    .padding(.leading, 4)
+                    .disconnectConfirmation(isPresented: $confirmDisconnect, coordinator: coordinator)
                 }
             }
         }
@@ -173,16 +176,18 @@ private struct TrackpadPad: View {
     private let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
     var body: some View {
+        let live = session.canSendInput
         TrackpadSurface(session: session, touches: touches)
             .background {
                 shape.fill(Color(red: 0.095, green: 0.1, blue: 0.12))
             }
             .overlay(alignment: .top) {
-                Text("tap to click · two fingers to scroll")
+                Text(live ? "tap to click · two fingers to scroll" : "Observing · touches stay on this \(AppInfo.device)")
                     .font(.caption2)
-                    .foregroundStyle(.white.opacity(0.28))
+                    .foregroundStyle(.white.opacity(0.6))
                     .padding(.top, 10)
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .overlay(alignment: .bottom) {
                 // Click zones, like an old MacBook's button: hold one with a thumb while
@@ -194,6 +199,7 @@ private struct TrackpadPad: View {
                 }
                 .frame(height: 44)
                 .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.10)).frame(height: 1).padding(.horizontal, 12) }
+                .opacity(live ? 1 : 0.4)
             }
             .overlay { NeonRim(touches: touches.points, cornerRadius: 20) }
             .clipShape(shape)
@@ -234,7 +240,7 @@ private struct DeckModePicker: View {
             }
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 12)
-                .frame(height: 34)
+                .frame(height: 38)
                 .foregroundStyle(mode == m ? .primary : .secondary)
                 .background {
                     if mode == m {
@@ -393,7 +399,7 @@ private struct DeckIconButton: View {
             Image(systemName: systemImage)
                 .font(.body.weight(.medium))
                 .foregroundStyle(tint)
-                .frame(width: 38, height: 38)
+                .frame(width: 44, height: 44)
         }
         .buttonStyle(.plain)
         .glassEffect(on ? .regular.tint(.blue).interactive() : .regular.interactive(), in: .circle)
@@ -414,7 +420,7 @@ private struct SkyGlyph: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(effectsEnabled ? t.rim[0] : Color.white.opacity(0.35))
                 .shadow(color: t.rim[0].opacity(effectsEnabled ? 0.8 : 0), radius: 4)
-                .frame(width: 36, height: 36)
+                .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)

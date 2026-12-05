@@ -2,31 +2,40 @@
 import SwiftUI
 import os
 
-/// Asks for a host's username + password, then connects. When the Mac isn't reached through
-/// Tailscale, it says so first and the password is sent only if the user goes ahead.
+/// Asks for a host's account name + password, then connects. When the Mac isn't reached through
+/// Tailscale (but Tailscale isn't simply off), it says so first and the password is sent only if
+/// the user goes ahead.
 struct CredentialSheet: View {
     let host: Host
     let coordinator: SessionCoordinator
 
     @State private var username: String
     @State private var password = ""
-    /// Opt-in: a password is kept only when the user chooses to.
-    @State private var saveInKeychain = false
-    @State private var allowOutside: Bool
+    /// Opt-in: a password is kept only when the user chooses to. On when one is already saved.
+    @State private var remember = false
+    @State private var rememberTouched = false
+    /// Whether a password is saved for this Mac (nil until the Keychain has answered). Nothing in
+    /// the Keychain changes before then.
+    @State private var hasSaved: Bool?
     private let outsideAddress: String?
     private let refused: Bool
+    private let refusedUsername: String?
 
     init(host: Host, coordinator: SessionCoordinator) {
         self.host = host
         self.coordinator = coordinator
         outsideAddress = coordinator.outsideTailscaleAddress
         refused = coordinator.signInRefused
-        _username = State(initialValue: host.username)
-        _allowOutside = State(initialValue: host.allowOutsideTailscale)
+        refusedUsername = coordinator.refusedUsername
+        _username = State(initialValue: coordinator.refusedUsername ?? host.username)
     }
 
     private var canConnect: Bool {
         !username.isEmpty && !password.isEmpty && VNCCredentialLimit.fits(username) && VNCCredentialLimit.fits(password)
+    }
+
+    private var rememberBinding: Binding<Bool> {
+        Binding(get: { remember }, set: { remember = $0; rememberTouched = true })
     }
 
     var body: some View {
@@ -35,16 +44,16 @@ struct CredentialSheet: View {
                 if refused {
                     Section {
                         Label {
-                            Text(CredentialText.refused(host.hostname))
+                            Text(CredentialText.refused(account: refusedUsername ?? host.username))
                         } icon: {
                             Image(systemName: "lock.trianglebadge.exclamationmark.fill").foregroundStyle(.orange)
                         }
                     } header: {
-                        Text("Sign-in refused")
+                        Text("\(host.name) refused the sign-in")
                     }
                 }
                 Section {
-                    TextField("Username", text: $username)
+                    TextField("Account name", text: $username)
                         .textContentType(nil)   // not a website login: keep iOS Passwords from offering to save/update it
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -55,24 +64,34 @@ struct CredentialSheet: View {
                 } footer: {
                     if !VNCCredentialLimit.fits(username) || !VNCCredentialLimit.fits(password) {
                         ErrorText(CredentialText.tooLong)
+                    } else {
+                        Text(CredentialText.accountHint)
                     }
                 }
                 if let outsideAddress {
                     Section {
                         Label {
-                            Text("\(host.hostname) isn't reached through Tailscale (it's at \(outsideAddress)). Anyone on this network could pretend to be your Mac and capture the password you send. Connect only if you trust this network.")
+                            Text(CredentialText.outside(hostname: host.hostname, address: outsideAddress))
                         } icon: {
                             Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.orange)
                         }
-                        Toggle("Always allow for this Mac", isOn: $allowOutside)
                     } header: {
                         Text("Not on Tailscale")
-                    } footer: {
-                        Text("Your saved password isn't sent outside Tailscale unless you allow it. You can change this in Edit Mac.")
                     }
                 }
                 Section {
-                    Toggle("Save in Keychain", isOn: $saveInKeychain)
+                    Toggle(CredentialText.rememberLabel(AppInfo.device), isOn: rememberBinding)
+                } footer: {
+                    Text(CredentialText.rememberFooter(AppInfo.device))
+                }
+                if outsideAddress != nil {
+                    // Deliberately not the toolbar's main action: going ahead is the unusual choice.
+                    Section {
+                        Button("Connect Anyway", role: .destructive, action: connect)
+                            .disabled(!canConnect)
+                    } footer: {
+                        Text("To stop asking for \(host.name), turn on Allow outside Tailscale in Edit Mac.")
+                    }
                 }
             }
             .navigationTitle("Sign In")
@@ -81,31 +100,43 @@ struct CredentialSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { coordinator.credentialPrompt = nil }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(outsideAddress == nil ? "Connect" : "Connect Anyway", action: connect)
-                        .disabled(!canConnect)
+                if outsideAddress == nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Connect", action: connect)
+                            .disabled(!canConnect)
+                    }
                 }
             }
+            .task { await loadSavedState() }
         }
+    }
+
+    private func loadSavedState() async {
+        let saved = (try? await coordinator.store.keychain.password(forHostID: host.id)) ?? nil
+        let has = !(saved ?? "").isEmpty
+        hasSaved = has
+        if !rememberTouched { remember = has }
     }
 
     private func connect() {
         var target = coordinator.store.host(withID: host.id) ?? host
-        if saveInKeychain { target.username = username }
-        if outsideAddress != nil { target.allowOutsideTailscale = allowOutside }
+        if remember { target.username = username }
         coordinator.store.update(target)
-        let keychain = coordinator.store.keychain
-        let id = target.id
-        let secret = saveInKeychain ? password : nil
-        Task {
-            do {
-                if let secret {
-                    try await keychain.setPassword(secret, forHostID: id)
-                } else {
-                    try await keychain.deletePassword(forHostID: id)
+        // Forget a saved password only when the user turned Remember off, never by default.
+        if remember || hasSaved == true {
+            let keychain = coordinator.store.keychain
+            let id = target.id
+            let secret = remember ? password : nil
+            Task {
+                do {
+                    if let secret {
+                        try await keychain.setPassword(secret, forHostID: id)
+                    } else {
+                        try await keychain.deletePassword(forHostID: id)
+                    }
+                } catch {
+                    Logger.keychain.error("Couldn't update the saved password: \(String(describing: error), privacy: .public)")
                 }
-            } catch {
-                Logger.keychain.error("Couldn't update the saved password: \(String(describing: error), privacy: .public)")
             }
         }
         target.username = username
@@ -114,19 +145,31 @@ struct CredentialSheet: View {
     }
 }
 
-enum CredentialText {
+nonisolated enum CredentialText {
     /// The Mac reports only that it refused, not why: a wrong password and an account that isn't
     /// allowed to share the screen look the same from here, so name both.
-    static func refused(_ hostname: String) -> String {
+    static func refused(account: String) -> String {
+        let name = account.isEmpty ? "your account" : "“\(account)”"
+        return """
+        The Mac doesn't say why. Check both:
+        1. Password: the login password for \(name), not your Apple Account password. A Mac that \
+        logs in automatically still has one.
+        2. Access: on the Mac, System Settings → General → Sharing → ⓘ next to Remote Management \
+        (or Screen Sharing) → Allow access for: add \(name), with Observe and Control if offered.
+        Each refused try makes the Mac wait longer.
         """
-        \(hostname) refused this sign-in. Either:
-        • The username or password is wrong. Use the Mac account's short name and the password it \
-        logs in with (not your Apple Account password). A Mac that logs in automatically still has one.
-        • Or this account isn't allowed to share the screen. On the Mac: System Settings → General → \
-        Sharing → Remote Management (or Screen Sharing) ⓘ → Allow access for, add this user with \
-        Observe and Control.
-        The Mac waits a little longer after each refused try.
-        """
+    }
+
+    static let accountHint = "The account name and login password you use on the Mac, even if it logs in automatically."
+
+    static func outside(hostname: String, address: String) -> String {
+        "\(hostname) isn't reached through Tailscale (it's at \(address)). Anyone on this network could pretend to be your Mac and capture the password you send. Go ahead only if you trust this network."
+    }
+
+    static func rememberLabel(_ device: String) -> String { "Remember password on this \(device)" }
+
+    static func rememberFooter(_ device: String) -> String {
+        "Off: you're asked each time. On: kept in the Keychain on this \(device) only, and sent automatically only over Tailscale (unless Edit Mac allows otherwise)."
     }
 
     static let tooLong = "Screen Sharing accepts usernames and passwords up to 63 bytes: about 63 letters, fewer with accents or emoji."

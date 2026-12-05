@@ -12,7 +12,7 @@ struct WelcomeSheet: View {
                 setupCard
                 gesturesCard
                 securityCard
-                Text("Independent project, not affiliated with, sponsored or endorsed by Apple Inc. or Tailscale Inc. Apple, iPhone, Mac and macOS are trademarks of Apple Inc. Tailscale is a trademark of Tailscale Inc. Provided as-is, with no warranty. Use at your own risk, and only with computers you own or are authorised to access.")
+                Text("Independent project, not affiliated with, sponsored or endorsed by Apple Inc. or Tailscale Inc. Apple, iPhone, iPad, Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other countries and regions. Tailscale is a trademark of Tailscale Inc. Based on DuoRemote (MIT licence). Provided as-is, with no warranty. Use at your own risk, and only with computers you own or are authorised to access.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
@@ -52,7 +52,7 @@ struct WelcomeSheet: View {
                             in: .rect(cornerRadius: 20, style: .continuous))
                 .accessibilityHidden(true)
             Text("Welcome to \(AppInfo.name)")
-                .font(.system(size: 32, weight: .bold, design: .rounded))
+                .font(.system(.largeTitle, design: .rounded, weight: .bold))
             Text("See and control your Mac from your \(AppInfo.device), using the Screen Sharing built into macOS. There is nothing to install on the Mac.")
                 .font(.body)
                 .foregroundStyle(.secondary)
@@ -62,12 +62,9 @@ struct WelcomeSheet: View {
     private var setupCard: some View {
         WelcomeCard(title: "Set up in 3 steps", symbol: "list.number") {
             VStack(alignment: .leading, spacing: 16) {
-                step(1, "Turn on Screen Sharing",
-                     "On your Mac, open System Settings → General → Sharing and switch on Screen Sharing.")
-                step(2, "Connect the two",
-                     "Install [Tailscale](https://tailscale.com) on your Mac and \(AppInfo.device) to connect from anywhere, or put both on the same network. With Tailscale, turn on MagicDNS so you can use your Mac's name instead of its IP address.")
-                step(3, "Add your Mac",
-                     "Tap + on the home screen, then sign in with your Mac's username and password.")
+                step(1, "Let the Mac share its screen", LocalizedStringKey(SetupText.shareScreen))
+                step(2, "Connect the two", LocalizedStringKey(SetupText.connect(AppInfo.device)))
+                step(3, "Add your Mac", LocalizedStringKey(SetupText.addMac))
             }
         }
     }
@@ -99,7 +96,15 @@ struct WelcomeSheet: View {
                 gesture("hand.raised.fingers.spread", "Three-finger drag", "pans when zoomed in")
                 Divider()
                 Label {
-                    Text("**Laptop pose on iPhone Duo.** Fold it halfway: the Mac's screen is on top, and a trackpad and keys are below.")
+                    Text(LocalizedStringKey(SetupText.observeControl))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "eye").foregroundStyle(.indigo)
+                }
+                Divider()
+                Label {
+                    Text("**Laptop pose on iPhone Duo.** Fold it halfway: the Mac screen is on top, and a trackpad and keys are below.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } icon: {
@@ -127,9 +132,9 @@ struct WelcomeSheet: View {
         WelcomeCard(title: "Good to know", symbol: "lock.shield") {
             VStack(alignment: .leading, spacing: 12) {
                 point("macOS Screen Sharing doesn't encrypt what's on your screen or what you type, beyond the sign-in. Use Tailscale or a network you trust.")
-                point("The app can't verify the identity of the Mac it connects to. If you connect outside Tailscale, a fake server on that network could capture your Mac's password.")
+                point("The app can't verify the identity of the Mac it connects to. If you connect outside Tailscale, a fake server on that network could capture the password.")
                 point("So a saved password is sent only when your Mac is reached through Tailscale. Anywhere else, the app asks first.")
-                point("Passwords stay in this \(AppInfo.device)'s Keychain.")
+                point("A password is kept only if you turn on Remember password, and then only in the Keychain on this \(AppInfo.device).")
                 point("No accounts, no analytics, no servers.")
             }
         }
@@ -169,4 +174,17 @@ private struct WelcomeBackground: View {
         }
         .ignoresSafeArea()
     }
+}
+
+/// Setup and help copy shared by the welcome sheet and the empty hosts screen.
+nonisolated enum SetupText {
+    static let shareScreen = "On your Mac, open System Settings → General → Sharing. Turn on Remote Management (or Screen Sharing), click ⓘ, and add your account under Allow access for."
+
+    static func connect(_ device: String) -> String {
+        "Install [Tailscale](https://tailscale.com) on your Mac and \(device) to connect from anywhere, or put both on the same network. With Tailscale, turn on MagicDNS so you can use the name of your Mac instead of its IP address."
+    }
+
+    static let addMac = "Tap Add Mac. Use your Mac account name and its login password, even if your Mac logs in automatically."
+
+    static let observeControl = "**Observing, then Controlling.** Every connection starts by only showing the Mac: taps and typing stay on this device. Tap Observing at the top of the screen to control the Mac; an orange edge means you're in control."
 }

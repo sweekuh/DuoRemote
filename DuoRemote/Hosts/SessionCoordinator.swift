@@ -16,7 +16,7 @@ enum RetryPolicy {
     static func shouldRetry(_ failure: VNCSession.Failure?) -> Bool {
         switch failure {
         case .network, .closedByServer: true
-        case .authenticationFailed, .outsideTailscale, .insecureAuthentication, nil: false
+        case .authenticationFailed, .outsideTailscale, .insecureAuthentication, .tailscaleOff, .notFound, nil: false
         }
     }
 }
@@ -34,6 +34,8 @@ final class SessionCoordinator {
     private(set) var outsideTailscaleAddress: String?
     /// Set with `credentialPrompt` when the Mac just refused a sign-in, so the sheet says why it's back.
     private(set) var signInRefused = false
+    /// The account name the Mac just refused, so the sheet can name it.
+    private(set) var refusedUsername: String?
     /// The Mac whose address is being looked up and checked, before anything is sent to it.
     private(set) var lookingUpHostID: UUID?
 
@@ -73,12 +75,28 @@ final class SessionCoordinator {
         startConnect(host, given: Credentials(username: username, password: password, approvedAddress: approvedAddress))
     }
 
-    /// Manual retry from the shell's disconnected overlay. Resets the backoff.
+    /// Try Again from the shell's disconnected overlay: re-checks the route, keeps a password
+    /// typed this session (saved or not). Resets the backoff.
     func retry() {
         guard let host = activeHost else { return }
         retryAttempt = 0
         resumeHost = nil
         startConnect(host, given: credentials)
+    }
+
+    /// Shows the sign-in sheet again after a refused sign-in (instead of retrying a password the
+    /// Mac just refused: each refused try makes it wait longer).
+    func signInAgain() {
+        guard let host = activeHost else { return }
+        prompt(host, outsideAddress: nil, refusedUsername: refusedUsername, refused: true)
+    }
+
+    /// Drops the current connection and makes a new one (the screen never arrived).
+    func reconnect() {
+        guard let host = activeHost else { return }
+        retryAttempt = 0
+        resumeHost = nil
+        startConnect(host, given: credentials, force: true)
     }
 
     /// Sets (or clears, with nil) the active Mac's scroll speed: applies now and is remembered.
@@ -106,7 +124,7 @@ final class SessionCoordinator {
 
     /// Every connect, retry and reconnect comes through here, so each one re-checks the route
     /// before a password goes out.
-    private func startConnect(_ requested: Host, given: Credentials?) {
+    private func startConnect(_ requested: Host, given: Credentials?, force: Bool = false) {
         cancelTasks()
         let host = store.host(withID: requested.id) ?? requested
         lookingUpHostID = host.id
@@ -114,6 +132,17 @@ final class SessionCoordinator {
             defer { if !Task.isCancelled { lookingUpHostID = nil } }
             let route = await Tailnet.route(to: host.hostname, port: host.port)
             guard !Task.isCancelled else { return }
+            // Nothing to send a password to: say why instead of asking for one.
+            if !host.allowOutsideTailscale {
+                if Tailnet.looksOff(hostname: host.hostname, route: route) {
+                    begin(host, credentials: given, address: nil, blocked: .tailscaleOff)
+                    return
+                }
+                if route == .unresolved {
+                    begin(host, credentials: given, address: nil, blocked: .notFound(host.hostname))
+                    return
+                }
+            }
             var resolved = given
             if resolved == nil, !host.username.isEmpty {
                 let saved = try? await store.keychain.password(forHostID: host.id)
@@ -129,10 +158,7 @@ final class SessionCoordinator {
             }
             if CredentialPolicy.maySend(over: route, allowOutsideTailscale: host.allowOutsideTailscale,
                                         approvedAddress: resolved.approvedAddress) {
-                begin(host, credentials: resolved, address: route.address)
-            } else if route == .unresolved {
-                begin(host, credentials: resolved, address: nil,
-                      blocked: .network("Can't find \(host.hostname). Is Tailscale connected?"))
+                begin(host, credentials: resolved, address: route.address, force: force)
             } else {
                 if activeHost?.id == host.id { active?.block(.outsideTailscale) }
                 credentials = nil
@@ -141,16 +167,20 @@ final class SessionCoordinator {
         }
     }
 
-    private func prompt(_ host: Host, outsideAddress: String?, refused: Bool = false) {
+    private func prompt(_ host: Host, outsideAddress: String?, refusedUsername: String? = nil, refused: Bool = false) {
         outsideTailscaleAddress = outsideAddress
         signInRefused = refused
+        self.refusedUsername = refused ? refusedUsername : nil
         credentialPrompt = host
     }
 
     /// - Parameters:
+    ///   - credentials: nil only with `blocked` (nothing is sent); Try Again then looks them up again.
     ///   - address: the checked address to connect to (nil = let the library resolve the name).
     ///   - blocked: show this failure instead of connecting.
-    private func begin(_ host: Host, credentials: Credentials, address: String?, blocked: VNCSession.Failure? = nil) {
+    ///   - force: reconnect even if a connection is up.
+    private func begin(_ host: Host, credentials: Credentials?, address: String?, blocked: VNCSession.Failure? = nil,
+                       force: Bool = false) {
         if let current = active, activeHost?.id != host.id { current.disconnect() }
 
         let session: VNCSession
@@ -170,10 +200,9 @@ final class SessionCoordinator {
 
         if let blocked {
             session.block(blocked)
-        } else {
-            switch session.status {
-            case .connecting, .connected: break
-            default:
+        } else if let credentials {
+            let underway = session.status == .connecting || session.status == .connected
+            if force || !underway {
                 session.connect(username: credentials.username, password: credentials.password,
                                 address: address, allowOtherAuth: host.allowOutsideTailscale)
             }
@@ -217,8 +246,9 @@ final class SessionCoordinator {
         case .disconnected(.authenticationFailed?):
             retryTask?.cancel()
             retryTask = nil
+            let tried = credentials?.username
             credentials = nil
-            if let host = activeHost { prompt(host, outsideAddress: nil, refused: true) }
+            if let host = activeHost { prompt(host, outsideAddress: nil, refusedUsername: tried, refused: true) }
         case .disconnected(let failure) where RetryPolicy.shouldRetry(failure):
             scheduleRetry()
         default:

@@ -30,6 +30,11 @@ final class VNCSession {
         case outsideTailscale
         /// The Mac asked for a plain VNC password rather than a macOS sign-in.
         case insecureAuthentication
+        /// The Mac is a Tailscale address or MagicDNS name, but Tailscale isn't carrying traffic
+        /// on this device, so nothing was sent.
+        case tailscaleOff
+        /// The Mac's name didn't resolve, so nothing was sent.
+        case notFound(String)
     }
 
     let hostname: String
@@ -109,7 +114,8 @@ final class VNCSession {
             pointer = CGPoint(x: box.size.width / 2, y: box.size.height / 2)
         }
         status = .connected
-        gate = .unlocked
+        // Starts observing, like a real Mac, so the demo teaches the switch.
+        gate = .ready
     }
 
     /// A session on a generated test pattern, no network. For layout checks and screenshots.
@@ -427,11 +433,15 @@ final class VNCSession {
         }
     }
 
-    /// Types text without applying the sticky modifiers (compose box).
-    func typeRaw(_ text: String) {
-        guard canSendInput else { noteBlockedInput(); return }
-        guard let c = connection else { return }
+    /// Types text without applying the sticky modifiers (compose box). False if nothing was sent
+    /// (observing, or not connected), so the caller can keep the text.
+    @discardableResult
+    func typeRaw(_ text: String) -> Bool {
+        guard canSendInput else { noteBlockedInput(); return false }
+        if isDemo { return true }
+        guard let c = connection else { return false }
         KeyMapping.keyCodes(for: text).forEach(c.tap)
+        return true
     }
 
     // MARK: Snapshot
@@ -482,11 +492,20 @@ nonisolated struct ControlGate: Equatable, Sendable {
 
     private(set) var mode: Mode = .observe
     private(set) var hasFreshFrame = false
+    /// Control ended because the connection did (a drop, or the app going to the background),
+    /// not because the user chose to observe. The switch says so until the user picks again.
+    private(set) var controlLost = false
 
-    /// For the demo session, which has no Mac to protect.
-    static var unlocked: ControlGate {
+    /// A frame is on screen and the session is observing (the demo's starting state).
+    static var ready: ControlGate {
         var g = ControlGate()
         g.frameArrived()
+        return g
+    }
+
+    /// Controlling, with a frame on screen.
+    static var unlocked: ControlGate {
+        var g = ready
         g.requestControl(connected: true)
         return g
     }
@@ -500,17 +519,21 @@ nonisolated struct ControlGate: Equatable, Sendable {
     mutating func requestControl(connected: Bool) -> Bool {
         guard connected, hasFreshFrame else { return false }
         mode = .control
+        controlLost = false
         return true
     }
 
-    mutating func observe() { mode = .observe }
-
-    mutating func connectionStarted() {
+    mutating func observe() {
         mode = .observe
-        hasFreshFrame = false
+        controlLost = false
     }
 
-    mutating func connectionEnded() {
+    mutating func connectionStarted() { endConnection() }
+
+    mutating func connectionEnded() { endConnection() }
+
+    private mutating func endConnection() {
+        if mode == .control { controlLost = true }
         mode = .observe
         hasFreshFrame = false
     }

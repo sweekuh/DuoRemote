@@ -202,6 +202,7 @@ struct SessionScreen: View {
         let overhang = deckMode == .keyboard ? max((Self.stripHeight - f.height) / 2, 0) : 0
         return VStack(spacing: 0) {
             RemoteCanvas(session: session)
+                .overlay { ControlEdge(session: session) }
                 .frame(height: max(f.minY - overhang, 0))
             if deckMode == .keyboard {
                 LaptopKeyStrip(session: session)
@@ -222,6 +223,7 @@ struct SessionScreen: View {
     private var normalLayout: some View {
         RemoteCanvas(session: session, obscuredInsets: obscuredInsets)
             .ignoresSafeArea()
+            .overlay { ControlEdge(session: session).ignoresSafeArea() }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !barCollapsed {
                     VStack(spacing: 6) {
@@ -251,6 +253,7 @@ private struct SessionBar: View {
     @Binding var keyboardShown: Bool
     @Binding var composeShown: Bool
     let collapse: () -> Void
+    @State private var confirmDisconnect = false
 
     var body: some View {
         content
@@ -310,13 +313,16 @@ private struct SessionBar: View {
                 .pasteBeamSource()
             Button("Hide keys", systemImage: "chevron.down", action: collapse)
                 .labelStyle(.iconOnly)
-                .frame(minWidth: 36, minHeight: 36)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
             SessionMenu(session: session, coordinator: coordinator)
             Button("Disconnect", systemImage: "rectangle.portrait.and.arrow.right") {
-                coordinator.disconnect()     // → back to the hosts list
+                confirmDisconnect = true     // then back to the hosts list
             }
             .barButton()
             .tint(.red)
+            .padding(.leading, 8)            // keep it clear of •••
+            .disconnectConfirmation(isPresented: $confirmDisconnect, coordinator: coordinator)
         }
         .padding(.horizontal, 8)
     }
@@ -333,6 +339,8 @@ private extension View {
 
 /// Always-visible Observe/Control switch. Every connection starts observing; control waits for a
 /// frame from this connection, so the first tap that reaches the Mac is aimed at what's on screen.
+/// Controlling is a solid orange capsule (and an orange edge round the Mac's screen), so it reads
+/// at a glance over any wallpaper.
 private struct ControlModePill: View {
     let session: VNCSession
 
@@ -346,32 +354,117 @@ private struct ControlModePill: View {
             Label(title, systemImage: controlling ? "hand.point.up.left.fill" : "eye")
                 .font(.subheadline.weight(.semibold))
                 .padding(.horizontal, 14)
-                .padding(.vertical, 9)
+                .frame(minHeight: 44)
                 .contentShape(.capsule)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(controlling ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
-        .glassEffect(.regular, in: .capsule)
+        .modifier(PillFace(controlling: controlling))
         .disabled(!controlling && !ready)
         .symbolEffect(.bounce, value: session.lastBlockedInput)
-        .accessibilityLabel(controlling ? "Stop controlling the Mac" : "Control the Mac")
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .accessibilityLabel("Control mode")
         .accessibilityValue(controlling ? "Controlling" : ready ? "Observing" : "Waiting for the screen")
-        .accessibilityHint(controlling ? "Taps and typing stop reaching the Mac."
-                                       : "Taps, typing and scrolling will reach the Mac.")
+        .accessibilityHint(controlling ? "Switches to observing. Taps and typing stop reaching the Mac."
+                                       : "Switches to controlling. Taps, typing and scrolling will reach the Mac.")
+        .onChange(of: controlling) { _, now in
+            AccessibilityNotification.Announcement(
+                now ? "Controlling the Mac" : "Observing. Taps and typing stay on this \(AppInfo.device).").post()
+        }
     }
 
     private var title: String {
         if controlling { return "Controlling" }
-        return ready ? "Observing · tap to control" : "Waiting for screen…"
+        if !ready { return "Waiting for screen…" }
+        return session.gate.controlLost ? "Reconnected · tap to control" : "Observing · tap to control"
     }
 }
 
-/// Status overlay and the collapsed-bar button. Both stay on the larger side of any fold.
+private struct PillFace: ViewModifier {
+    let controlling: Bool
+
+    func body(content: Content) -> some View {
+        if controlling {
+            content
+                .foregroundStyle(.black)
+                .background(.orange, in: .capsule)
+        } else {
+            content
+                .foregroundStyle(.primary)
+                .glassEffect(.regular, in: .capsule)
+        }
+    }
+}
+
+/// A 2 pt orange edge round the Mac's screen while controlling.
+private struct ControlEdge: View {
+    let session: VNCSession
+
+    var body: some View {
+        if session.gate.mode == .control {
+            // A 4 pt stroke on the edge, clipped to its inner half: 2 pt that follows the corners.
+            ConcentricRectangle()
+                .stroke(.orange, lineWidth: 4)
+                .clipShape(ConcentricRectangle())
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .transition(.opacity)
+        }
+    }
+}
+
+/// Shown when a tap, drag or typed text was kept from the Mac because the session is observing.
+private struct BlockedInputNotice: View {
+    let session: VNCSession
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Label(session.gate.hasFreshFrame ? FailureText.blockedObserving : FailureText.blockedWaiting,
+                  systemImage: "eye")
+                .font(.subheadline.weight(.semibold))
+            if session.gate.hasFreshFrame {
+                Button("Control") { session.requestControl() }
+                    .font(.subheadline.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .foregroundStyle(.black)
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .frame(minHeight: 44)
+        .glassEffect(.regular, in: .capsule)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+}
+
+extension View {
+    /// Asks before Disconnect: a stray tap would otherwise end the session and forget a password
+    /// that wasn't remembered.
+    func disconnectConfirmation(isPresented: Binding<Bool>, coordinator: SessionCoordinator) -> some View {
+        confirmationDialog("Disconnect from \(coordinator.activeHost?.name ?? "the Mac")?",
+                           isPresented: isPresented, titleVisibility: .visible) {
+            Button("Disconnect", role: .destructive) { coordinator.disconnect() }
+        } message: {
+            Text("If the password isn't remembered on this \(AppInfo.device), you'll enter it again next time.")
+        }
+    }
+}
+
+/// Status overlay, the Observe/Control switch, notices and the collapsed-bar button. All stay on
+/// the larger side of any fold.
 private struct FloatingChrome: View {
     let session: VNCSession
     let coordinator: SessionCoordinator
     @Binding var barCollapsed: Bool
     @State private var clear: CGRect?
+    /// A new value each time input is kept from the Mac; shows the notice for a few seconds.
+    @State private var noticeID: UUID?
+    @State private var noticeShown = false
+    /// Connected, but no frame for a while.
+    @State private var screenStalled = false
+
+    private var waitingForScreen: Bool { session.status == .connected && !session.gate.hasFreshFrame }
 
     var body: some View {
         GeometryReader { proxy in
@@ -381,11 +474,19 @@ private struct FloatingChrome: View {
                 status
                     .position(x: region.midX, y: region.midY)
                 if session.status == .connected {
-                    ControlModePill(session: session)
-                        .padding([.top, .trailing], 12)
-                        .frame(width: region.width, height: region.height, alignment: .topTrailing)
-                        .offset(x: region.minX, y: region.minY)
-                        .transition(.opacity)
+                    // Top leading: clear of the Mac's notifications and menu-bar status items,
+                    // which are what this app is mostly for.
+                    VStack(alignment: .leading, spacing: 8) {
+                        ControlModePill(session: session)
+                        if noticeShown {
+                            BlockedInputNotice(session: session)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+                    }
+                    .padding([.top, .leading], 12)
+                    .frame(width: region.width, height: region.height, alignment: .topLeading)
+                    .offset(x: region.minX, y: region.minY)
+                    .transition(.opacity)
                 }
                 if barCollapsed {
                     Button("Show keys", systemImage: "keyboard.chevron.compact.up") {
@@ -394,6 +495,7 @@ private struct FloatingChrome: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
+                    .controlSize(.large)
                     .position(x: region.minX + 16 + 22, y: region.maxY - 16 - 22)
                     .transition(.scale.combined(with: .opacity))
                 }
@@ -402,6 +504,36 @@ private struct FloatingChrome: View {
             .onGeometryChange(for: CGRect.self) { p in
                 foldClearRegion(container: CGRect(origin: .zero, size: p.size), fold: DuoFold.division(in: p))
             } action: { clear = $0 }
+        }
+        .onChange(of: session.lastBlockedInput) { _, new in
+            if new != nil { noticeID = UUID() }
+        }
+        .task(id: noticeID) {
+            guard noticeID != nil else { return }
+            withAnimation(.snappy) { noticeShown = true }
+            AccessibilityNotification.Announcement(
+                session.gate.hasFreshFrame ? FailureText.blockedObserving : FailureText.blockedWaiting).post()
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            withAnimation(.snappy) { noticeShown = false }
+        }
+        .sensoryFeedback(.warning, trigger: noticeID)
+        .onChange(of: session.gate.mode) { _, mode in
+            if mode == .control { withAnimation(.snappy) { noticeShown = false } }
+        }
+        .task(id: waitingForScreen) {
+            screenStalled = false
+            guard waitingForScreen else { return }
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
+            withAnimation(.snappy) { screenStalled = true }
+        }
+        .onChange(of: session.status) { _, status in
+            guard status == .connected, !session.isDemo else { return }
+            let name = coordinator.activeHost?.name ?? "the Mac"
+            AccessibilityNotification.Announcement(
+                session.gate.controlLost ? "Reconnected to \(name). Observing; tap Control to control it again."
+                                         : "Connected to \(name). Observing.").post()
         }
     }
 
@@ -413,24 +545,47 @@ private struct FloatingChrome: View {
             connecting
         case _ where lookingUp:
             connecting
-        case .disconnected(let failure?):
-            VStack(spacing: 12) {
-                Text("Disconnected: \(Self.reason(failure))").multilineTextAlignment(.center)
-                HStack {
-                    Button("Retry") {
-                        if let host = coordinator.activeHost { coordinator.connect(host) }
-                    }
+        case .connected where screenStalled && waitingForScreen:
+            card(title: "Still waiting for the screen", message: "The Mac may be busy.") {
+                Button("Reconnect") { coordinator.reconnect() }
                     .buttonStyle(.glassProminent)
-                    Button("Close") { coordinator.disconnect() }
-                        .buttonStyle(.glass)
-                }
             }
-            .padding(18)
-            .frame(maxWidth: 320)
-            .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        case .disconnected(let failure?):
+            card(title: FailureText.title(failure), message: FailureText.message(failure, device: AppInfo.device),
+                 detail: FailureText.detail(failure)) {
+                if failure == .authenticationFailed {
+                    Button("Sign In…") { coordinator.signInAgain() }
+                        .buttonStyle(.glassProminent)
+                } else {
+                    Button("Try Again") { coordinator.retry() }
+                        .buttonStyle(.glassProminent)
+                }
+                Button("Close") { coordinator.disconnect() }
+                    .buttonStyle(.glass)
+            }
         default:
             EmptyView()
         }
+    }
+
+    private func card<Buttons: View>(title: String, message: String, detail: String? = nil,
+                                     @ViewBuilder buttons: () -> Buttons) -> some View {
+        VStack(spacing: 10) {
+            Text(title).font(.headline)
+            Text(message).font(.subheadline)
+            if let detail {
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            HStack { buttons() }
+                .controlSize(.large)
+                .padding(.top, 4)
+        }
+        .multilineTextAlignment(.center)
+        .padding(18)
+        .frame(maxWidth: 340)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .accessibilityElement(children: .contain)
     }
 
     private var connecting: some View {
@@ -441,14 +596,46 @@ private struct FloatingChrome: View {
         .padding(.horizontal, 18).padding(.vertical, 12)
         .glassEffect(.regular, in: .capsule)
     }
+}
 
-    private static func reason(_ f: VNCSession.Failure) -> String {
+/// What the session screen says when nothing reached the Mac, and why.
+enum FailureText {
+    static let blockedObserving = "Observing: nothing was sent to the Mac."
+    static let blockedWaiting = "Waiting for the screen: nothing was sent."
+
+    static func title(_ f: VNCSession.Failure) -> String {
         switch f {
-        case .authenticationFailed: "the Mac refused the sign-in (wrong username or password, or this account isn't allowed to share the screen)"
-        case .network(let m): m
-        case .closedByServer: "closed by the Mac"
-        case .outsideTailscale: "this Mac isn't reached through Tailscale, so your saved password wasn't sent"
-        case .insecureAuthentication: "this Mac didn't offer a macOS sign-in (it asked for a plain VNC password, or no sign-in at all), so the app didn't continue. To allow it, turn on Allow outside Tailscale in Edit Mac."
+        case .authenticationFailed: "Sign-in refused"
+        case .network: "Couldn't reach the Mac"
+        case .closedByServer: "The Mac ended the session"
+        case .outsideTailscale: "Not on Tailscale"
+        case .tailscaleOff: "Tailscale is off"
+        case .notFound: "Can't find the Mac"
+        case .insecureAuthentication: "Not a macOS sign-in"
         }
+    }
+
+    static func message(_ f: VNCSession.Failure, device: String) -> String {
+        switch f {
+        case .authenticationFailed:
+            "Check the account name and password, and that this account is allowed under Remote Management on the Mac."
+        case .network:
+            "Check that the Mac is awake and Tailscale is on, then tap Try Again."
+        case .closedByServer:
+            "It may have restarted or gone to sleep. Tap Try Again to reconnect."
+        case .outsideTailscale:
+            "This Mac isn't reached through Tailscale, so your saved password wasn't sent. Turn on Tailscale, then tap Try Again."
+        case .tailscaleOff:
+            "Tailscale isn't connected on this \(device), so your password wasn't sent. Turn on Tailscale, then tap Try Again."
+        case .notFound(let name):
+            "Nothing answers to “\(name)”, so nothing was sent. Turn on Tailscale on this \(device), or check the name in Edit Mac."
+        case .insecureAuthentication:
+            "This Mac didn't offer a macOS sign-in, so your password wasn't sent. Another VNC server may be answering instead of Screen Sharing."
+        }
+    }
+
+    /// The system's own words for a network failure, shown small under the advice.
+    static func detail(_ f: VNCSession.Failure) -> String? {
+        if case .network(let message) = f { message } else { nil }
     }
 }

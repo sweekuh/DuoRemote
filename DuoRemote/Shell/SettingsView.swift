@@ -56,8 +56,8 @@ struct SettingsView: View {
                 }
 
                 Section("Privacy") {
-                    Label("Passwords stay in this \(AppInfo.device)'s Keychain.", systemImage: "key.fill")
-                    Label("Connections go straight to your Macs.", systemImage: "arrow.left.arrow.right")
+                    Label("Passwords are kept only if you turn on Remember password, and only in the Keychain on this \(AppInfo.device).", systemImage: "key.fill")
+                    Label("Connections go straight to your Mac.", systemImage: "arrow.left.arrow.right")
                     Label("No accounts, no analytics and no servers.", systemImage: "hand.raised.fill")
                 }
 

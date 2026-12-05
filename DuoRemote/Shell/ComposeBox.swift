@@ -2,7 +2,8 @@ import SwiftUI
 
 /// A real iOS text field above the key bar: dictation, autocorrect, emoji, editing.
 /// The keyboard's Return key types the text into the Mac and presses Return; the ↑ button types
-/// it without Return. Either way the box clears. The lock switches to hidden entry for passwords.
+/// it without Return. The box clears once the text is sent; while observing nothing is sent and
+/// the text stays (the session screen says why). The lock switches to hidden entry for passwords.
 struct ComposeBox: View {
     let session: VNCSession
     @Binding var isShown: Bool
@@ -16,7 +17,8 @@ struct ComposeBox: View {
                 withAnimation(.snappy) { isShown = false }
             }
             .labelStyle(.iconOnly)
-            .frame(width: 36, height: 36)
+            .frame(width: 44, height: 44)
+            .contentShape(.rect)
 
             Group {
                 if secure {
@@ -29,7 +31,8 @@ struct ComposeBox: View {
                         .privacySensitive()
                         .onSubmit { send(pressReturn: true) }
                 } else {
-                    TextField("Type or dictate…", text: $text, axis: .vertical)
+                    TextField(session.canSendInput ? "Type or dictate…" : "Observing · tap Control to send",
+                              text: $text, axis: .vertical)
                         .lineLimit(1...5)
                         .onChange(of: text) { _, new in
                             // A multi-line field inserts "\n" for the Return key: treat it as send + Return.
@@ -49,12 +52,14 @@ struct ComposeBox: View {
                 DispatchQueue.main.async { focused = true }   // the field was replaced
             }
             .labelStyle(.iconOnly)
-            .frame(width: 36, height: 36)
+            .frame(width: 44, height: 44)
+            .contentShape(.rect)
 
             Button("Send without Return", systemImage: "arrow.up.circle.fill") { send(pressReturn: false) }
                 .labelStyle(.iconOnly)
                 .font(.title2)
-                .frame(width: 36, height: 36)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
                 .disabled(text.isEmpty)
         }
         .padding(.horizontal, 8)
@@ -65,7 +70,8 @@ struct ComposeBox: View {
 
     private func send(pressReturn: Bool) {
         guard !text.isEmpty || pressReturn else { return }
-        session.typeRaw(pressReturn ? text + "\n" : text)
+        // Not sent (observing): keep the text so it can be sent once controlling.
+        guard session.typeRaw(pressReturn ? text + "\n" : text) else { return }
         // Dictation keeps its own copy of the text and writes it back if the box is cleared
         // while it's still running. End it by dropping focus, clear, then refocus and clear again.
         focused = false

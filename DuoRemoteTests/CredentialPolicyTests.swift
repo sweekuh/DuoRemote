@@ -74,17 +74,61 @@ struct CredentialPolicyTests {
         #expect(CredentialPolicy.mayAnswer(.vnc, allowOutsideTailscale: true))
     }
 
-    @Test func refusedSignInNamesBothCauses() {
-        let text = CredentialText.refused("zachs-mac-mini")
-        #expect(text.contains("zachs-mac-mini"))
-        #expect(text.contains("password"))
+    @Test func refusedSignInNamesBothCausesAndTheAccount() {
+        let text = CredentialText.refused(account: "zachcwieka")
+        #expect(text.contains("Password"))
+        #expect(text.contains("“zachcwieka”"))
+        #expect(text.contains("not your Apple Account password"))
+        #expect(text.contains("logs in automatically"))
         #expect(text.contains("Allow access for"))
+        #expect(CredentialText.refused(account: "").contains("your account"))
         #expect(RetryPolicy.shouldRetry(.authenticationFailed) == false)
     }
 
     @Test func blockedFailuresDontRetry() {
         #expect(!RetryPolicy.shouldRetry(.outsideTailscale))
         #expect(!RetryPolicy.shouldRetry(.insecureAuthentication))
+        #expect(!RetryPolicy.shouldRetry(.tailscaleOff))
+        #expect(!RetryPolicy.shouldRetry(.notFound("mini")))
+    }
+
+    // MARK: Tailscale off on this device (FR-10)
+
+    @Test func tailscaleAddressOutsideTheTunnelMeansTailscaleIsOff() {
+        // Tailscale off on cellular: 100.x is the carrier's address space, not the Mac.
+        #expect(Tailnet.looksOff(hostname: "100.78.87.75", route: .outside("100.78.87.75")))
+        #expect(Tailnet.looksOff(hostname: "zachs-mac-mini", route: .outside("100.78.87.75")))
+        #expect(Tailnet.looksOff(hostname: "100.78.87.75", route: .unresolved))
+    }
+
+    @Test func magicDNSNameOutsideTheTunnelMeansTailscaleIsOff() {
+        #expect(Tailnet.isMagicDNSName("zachs-mac-mini.tail1234.ts.net"))
+        #expect(Tailnet.isMagicDNSName("Zachs-Mac-Mini.tail1234.TS.NET."))
+        #expect(!Tailnet.isMagicDNSName("zachs-mac-mini.local"))
+        #expect(!Tailnet.isMagicDNSName("ts.net.example.com"))
+        #expect(Tailnet.looksOff(hostname: "mini.tail1234.ts.net", route: .unresolved))
+        #expect(Tailnet.looksOff(hostname: "mini.tail1234.ts.net", route: .outside("203.0.113.9")))
+    }
+
+    @Test func aLANMacIsOutsideNotOff() {
+        #expect(!Tailnet.looksOff(hostname: "192.168.1.20", route: .outside("192.168.1.20")))
+        #expect(!Tailnet.looksOff(hostname: "mini.local", route: .outside("192.168.1.20")))
+        #expect(!Tailnet.looksOff(hostname: "mini.local", route: .unresolved))
+    }
+
+    @Test func throughTheTunnelIsNeverOff() {
+        #expect(!Tailnet.looksOff(hostname: "100.78.87.75", route: .tailnet("100.78.87.75")))
+        #expect(!Tailnet.looksOff(hostname: "mini.tail1234.ts.net", route: .tailnet("100.78.87.75")))
+    }
+
+    @Test func blockedMessagesSayNothingWasSentAndWhatToDo() {
+        let off = FailureText.message(.tailscaleOff, device: "iPhone")
+        #expect(off.contains("password wasn't sent"))
+        #expect(off.contains("Try Again"))
+        #expect(FailureText.message(.notFound("mini"), device: "iPhone").contains("nothing was sent"))
+        #expect(FailureText.message(.insecureAuthentication, device: "iPhone").contains("password wasn't sent"))
+        #expect(FailureText.detail(.network("Connection refused")) == "Connection refused")
+        #expect(FailureText.detail(.closedByServer) == nil)
     }
 
     @Test func credentialsCapAt63BytesOnACharacterBoundary() {
@@ -135,6 +179,32 @@ struct ControlGateTests {
         #expect(g.mode == .observe)
         g.connectionStarted()
         g.frameArrived()
+        #expect(!g.allowsInput(connected: true))
+    }
+
+    @Test func aDropWhileControllingIsRemembered() {
+        var g = ControlGate.unlocked
+        g.connectionEnded()
+        g.connectionStarted()
+        g.frameArrived()
+        #expect(g.controlLost)            // the switch says "Reconnected · tap to control"
+        g.requestControl(connected: true)
+        #expect(!g.controlLost)
+        g.connectionEnded()
+        g.observe()
+        #expect(!g.controlLost)           // choosing Observe clears it too
+    }
+
+    @Test func aDropWhileObservingIsNotALossOfControl() {
+        var g = ControlGate.ready
+        g.connectionEnded()
+        #expect(!g.controlLost)
+    }
+
+    @Test func theDemoStartsObserving() {
+        let g = ControlGate.ready
+        #expect(g.mode == .observe)
+        #expect(g.hasFreshFrame)
         #expect(!g.allowsInput(connected: true))
     }
 

@@ -44,7 +44,8 @@ struct SessionMenu: View {
         } label: {
             Label("Session", systemImage: "ellipsis")
                 .labelStyle(.iconOnly)
-                .frame(minWidth: 36, minHeight: 36)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
         }
         .sheet(isPresented: $showLog) { ConnectionLogView(session: session) }
         .sheet(isPresented: $showScrollSpeed) { ScrollSpeedSheet(session: session, coordinator: coordinator) }
@@ -128,7 +129,7 @@ struct ScrollSpeedSheet: View {
                         }
                     }
                 } footer: {
-                    Text("Applies straight away and is remembered for \(coordinator.activeHost?.name ?? "this Mac"). The default is in Settings on the Macs screen.")
+                    Text("Applies straight away and is remembered for \(coordinator.activeHost?.name ?? "this Mac"). The default is in Settings: the gear on the main screen.")
                 }
             }
             .navigationTitle("Scroll speed")

@@ -82,6 +82,24 @@ nonisolated enum Tailnet {
         return .tailnet(pick.remote)
     }
 
+    /// A MagicDNS name: `<machine>.<tailnet>.ts.net`.
+    static func isMagicDNSName(_ hostname: String) -> Bool {
+        let name = hostname.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return name.hasSuffix(".ts.net")
+    }
+
+    /// The Mac is set up to be reached over Tailscale (a Tailscale address or a MagicDNS name),
+    /// but this device isn't sending to it through Tailscale: Tailscale is off here. There is no
+    /// network where such a Mac is right without Tailscale (on cellular, 100.64/10 is the
+    /// carrier's own address space), so the app doesn't offer to send the password anyway.
+    static func looksOff(hostname: String, route: TailnetRoute) -> Bool {
+        switch route {
+        case .tailnet: false
+        case .outside(let address): isTailscaleAddress(address) || isMagicDNSName(hostname)
+        case .unresolved: isTailscaleAddress(hostname) || isMagicDNSName(hostname)
+        }
+    }
+
     static func isTailnetPath(_ p: Path) -> Bool {
         guard isTailscaleAddress(p.remote), let local = p.local, isTailscaleAddress(local) else { return false }
         return p.interface?.hasPrefix("utun") == true

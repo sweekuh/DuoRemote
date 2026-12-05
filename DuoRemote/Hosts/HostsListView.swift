@@ -157,7 +157,7 @@ private struct HeroHeader: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(AppInfo.name)
-                    .font(.system(size: 40, weight: .bold, design: .rounded))
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
                     .foregroundStyle(LinearGradient(colors: [.primary, .primary.opacity(0.65)],
                                                     startPoint: .leading, endPoint: .trailing))
                     .minimumScaleFactor(0.7)
@@ -371,6 +371,7 @@ private struct HostCard: View {
             .buttonStyle(PressStyle())
             .sensoryFeedback(.impact(weight: .light), trigger: taps)
             .accessibilityLabel("\(host.name), \(subtitle)")
+            .accessibilityValue("\(connecting ? "Connecting" : state.spokenName), \(lastConnectedText)")
             .accessibilityHint("Connects to this Mac")
 
             Menu {
@@ -404,7 +405,7 @@ private struct AddMacCard: View {
             HStack(spacing: 12) {
                 Image(systemName: "plus")
                     .font(.title3.weight(.semibold))
-                Text("Add a Mac").font(.headline)
+                Text("Add Mac").font(.headline)
             }
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, minHeight: 88)
@@ -423,12 +424,12 @@ private struct AddMacCard: View {
 private struct GettingStartedSteps: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            step(1, "Turn on Screen Sharing",
-                 "On your Mac, open System Settings → General → Sharing and switch on Screen Sharing.")
+            step(1, "Let the Mac share its screen",
+                 LocalizedStringKey(SetupText.shareScreen))
             step(2, "Connect the two",
-                 "Put your \(AppInfo.device) and Mac on the same network, or install [Tailscale](https://tailscale.com) on both to connect from anywhere. With Tailscale, turn on MagicDNS and use your Mac's name.")
+                 LocalizedStringKey(SetupText.connect(AppInfo.device)))
             step(3, "Add your Mac",
-                 "Add your Mac here and sign in with your Mac's username and password.")
+                 LocalizedStringKey(SetupText.addMac))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -524,7 +525,8 @@ private struct OnboardingCard: View {
 
 // MARK: - Editor
 
-/// Add/edit sheet. The password goes to the Keychain, never to the host file.
+/// Add/edit sheet. A password is kept only if the user turns on Remember, and then only in the
+/// Keychain, never in the host file.
 struct HostEditor: View {
     let host: Host?
     let store: HostStore
@@ -537,6 +539,9 @@ struct HostEditor: View {
     @State private var symbol: String
     @State private var password = ""
     @State private var passwordLoaded: Bool
+    /// Opt-in: off for a new Mac; on when editing a Mac whose password is saved.
+    @State private var remember = false
+    @State private var rememberTouched = false
     @State private var allowOutside: Bool
     @State private var showErrors = false
 
@@ -564,11 +569,15 @@ struct HostEditor: View {
     }
 
     private var hostnameError: String? {
-        hostname.trimmingCharacters(in: .whitespaces).isEmpty ? "Enter the Mac's name or IP address." : nil
+        hostname.trimmingCharacters(in: .whitespaces).isEmpty ? "Enter the name or IP address of the Mac." : nil
     }
 
     private var credentialError: String? {
-        VNCCredentialLimit.fits(username) && VNCCredentialLimit.fits(password) ? nil : CredentialText.tooLong
+        VNCCredentialLimit.fits(username) && (!remember || VNCCredentialLimit.fits(password)) ? nil : CredentialText.tooLong
+    }
+
+    private var rememberBinding: Binding<Bool> {
+        Binding(get: { remember }, set: { remember = $0; rememberTouched = true })
     }
 
     private var portError: String? {
@@ -583,7 +592,7 @@ struct HostEditor: View {
                     if showErrors, let nameError { ErrorText(nameError) }
                     SymbolPicker(selection: $symbol)
                 }
-                Section("Connection") {
+                Section {
                     TextField("Hostname", text: $hostname, prompt: Text("my-mac or 100.x.x.x"))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -595,24 +604,31 @@ struct HostEditor: View {
                             .multilineTextAlignment(.trailing)
                     }
                     if showErrors, let portError { ErrorText(portError) }
+                } header: {
+                    Text("Connection")
+                } footer: {
+                    Text("With Tailscale, use the MagicDNS name of the Mac (for example my-mac). Turn on MagicDNS in the Tailscale admin console under DNS. An IP address works too.")
                 }
                 Section {
-                    TextField("Username", text: $username)
+                    TextField("Account name", text: $username)
                         .textContentType(nil)   // not a website login: keep iOS Passwords from offering to save/update it
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("Password", text: $password)
-                        .textContentType(nil)
+                    Toggle(CredentialText.rememberLabel(AppInfo.device), isOn: rememberBinding)
+                    if remember {
+                        SecureField("Password", text: $password)
+                            .textContentType(nil)
+                    }
                     if let credentialError { ErrorText(credentialError) }
                 } header: {
                     Text("Sign-in")
                 } footer: {
-                    Text("With Tailscale, use the Mac's MagicDNS name (for example my-mac). Turn on MagicDNS in the Tailscale admin console under DNS. An IP address works too. Your password is stored in this \(AppInfo.device)'s Keychain.")
+                    Text("\(CredentialText.accountHint) \(CredentialText.rememberFooter(AppInfo.device))")
                 }
                 Section {
                     Toggle("Allow outside Tailscale", isOn: $allowOutside)
                 } footer: {
-                    Text("Normally your saved password is sent only when this Mac is reached through Tailscale, and only to a macOS sign-in. Turn this on to also send it over other networks, or to a Mac that asks for a plain VNC password. On a network you don't trust, a fake server could capture your Mac's password.")
+                    Text("Normally your saved password is sent only when this Mac is reached through Tailscale, and only to a macOS sign-in. Turn this on to also send it over other networks, or to a Mac that asks for a plain VNC password. On a network you don't trust, a fake server could capture the password.")
                 }
             }
             .navigationTitle(host == nil ? "New Mac" : "Edit Mac")
@@ -633,6 +649,7 @@ struct HostEditor: View {
         guard let host, !passwordLoaded else { return }
         let saved = try? await store.keychain.password(forHostID: host.id)
         password = (saved ?? nil) ?? ""
+        if !rememberTouched { remember = !password.isEmpty }
         passwordLoaded = true
     }
 
@@ -655,7 +672,8 @@ struct HostEditor: View {
         if passwordLoaded {
             let keychain = store.keychain
             let id = result.id
-            let secret = password
+            // Off (or nothing typed): forget any saved password.
+            let secret = remember ? password : ""
             Task {
                 do {
                     if secret.isEmpty {

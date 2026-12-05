@@ -40,6 +40,15 @@ nonisolated struct TCPReachabilityProbe: ReachabilityProbe {
 
 enum ReachabilityState: Equatable {
     case checking, online, offline
+
+    /// For VoiceOver.
+    var spokenName: String {
+        switch self {
+        case .checking: "Checking"
+        case .online: "Online"
+        case .offline: "Offline"
+        }
+    }
 }
 
 /// Per-host status for the hosts screen.
