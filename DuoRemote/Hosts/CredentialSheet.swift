@@ -14,11 +14,13 @@ struct CredentialSheet: View {
     @State private var saveInKeychain = false
     @State private var allowOutside: Bool
     private let outsideAddress: String?
+    private let refused: Bool
 
     init(host: Host, coordinator: SessionCoordinator) {
         self.host = host
         self.coordinator = coordinator
         outsideAddress = coordinator.outsideTailscaleAddress
+        refused = coordinator.signInRefused
         _username = State(initialValue: host.username)
         _allowOutside = State(initialValue: host.allowOutsideTailscale)
     }
@@ -30,6 +32,17 @@ struct CredentialSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if refused {
+                    Section {
+                        Label {
+                            Text(CredentialText.refused(host.hostname))
+                        } icon: {
+                            Image(systemName: "lock.trianglebadge.exclamationmark.fill").foregroundStyle(.orange)
+                        }
+                    } header: {
+                        Text("Sign-in refused")
+                    }
+                }
                 Section {
                     TextField("Username", text: $username)
                         .textContentType(nil)   // not a website login: keep iOS Passwords from offering to save/update it
@@ -102,5 +115,19 @@ struct CredentialSheet: View {
 }
 
 enum CredentialText {
+    /// The Mac reports only that it refused, not why: a wrong password and an account that isn't
+    /// allowed to share the screen look the same from here, so name both.
+    static func refused(_ hostname: String) -> String {
+        """
+        \(hostname) refused this sign-in. Either:
+        • The username or password is wrong. Use the Mac account's short name and the password it \
+        logs in with (not your Apple Account password). A Mac that logs in automatically still has one.
+        • Or this account isn't allowed to share the screen. On the Mac: System Settings → General → \
+        Sharing → Remote Management (or Screen Sharing) ⓘ → Allow access for, add this user with \
+        Observe and Control.
+        The Mac waits a little longer after each refused try.
+        """
+    }
+
     static let tooLong = "Screen Sharing accepts usernames and passwords up to 63 bytes: about 63 letters, fewer with accents or emoji."
 }

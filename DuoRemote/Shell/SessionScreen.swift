@@ -444,7 +444,7 @@ private struct FloatingChrome: View {
 
     private static func reason(_ f: VNCSession.Failure) -> String {
         switch f {
-        case .authenticationFailed: "authentication failed"
+        case .authenticationFailed: "the Mac refused the sign-in (wrong username or password, or this account isn't allowed to share the screen)"
         case .network(let m): m
         case .closedByServer: "closed by the Mac"
         case .outsideTailscale: "this Mac isn't reached through Tailscale, so your saved password wasn't sent"

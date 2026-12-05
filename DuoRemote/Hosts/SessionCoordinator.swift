@@ -32,6 +32,8 @@ final class SessionCoordinator {
     /// Set with `credentialPrompt` when the Mac isn't reached through Tailscale: the address it
     /// resolved to, so the sheet can warn before a password is sent there.
     private(set) var outsideTailscaleAddress: String?
+    /// Set with `credentialPrompt` when the Mac just refused a sign-in, so the sheet says why it's back.
+    private(set) var signInRefused = false
     /// The Mac whose address is being looked up and checked, before anything is sent to it.
     private(set) var lookingUpHostID: UUID?
 
@@ -139,8 +141,9 @@ final class SessionCoordinator {
         }
     }
 
-    private func prompt(_ host: Host, outsideAddress: String?) {
+    private func prompt(_ host: Host, outsideAddress: String?, refused: Bool = false) {
         outsideTailscaleAddress = outsideAddress
+        signInRefused = refused
         credentialPrompt = host
     }
 
@@ -215,7 +218,7 @@ final class SessionCoordinator {
             retryTask?.cancel()
             retryTask = nil
             credentials = nil
-            if let host = activeHost { prompt(host, outsideAddress: nil) }
+            if let host = activeHost { prompt(host, outsideAddress: nil, refused: true) }
         case .disconnected(let failure) where RetryPolicy.shouldRetry(failure):
             scheduleRetry()
         default:

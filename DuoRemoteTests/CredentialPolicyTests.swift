@@ -74,6 +74,14 @@ struct CredentialPolicyTests {
         #expect(CredentialPolicy.mayAnswer(.vnc, allowOutsideTailscale: true))
     }
 
+    @Test func refusedSignInNamesBothCauses() {
+        let text = CredentialText.refused("zachs-mac-mini")
+        #expect(text.contains("zachs-mac-mini"))
+        #expect(text.contains("password"))
+        #expect(text.contains("Allow access for"))
+        #expect(RetryPolicy.shouldRetry(.authenticationFailed) == false)
+    }
+
     @Test func blockedFailuresDontRetry() {
         #expect(!RetryPolicy.shouldRetry(.outsideTailscale))
         #expect(!RetryPolicy.shouldRetry(.insecureAuthentication))
