@@ -33,6 +33,9 @@ struct TouchInterpreter {
     struct Thresholds {
         var slop: CGFloat = 8              // pt a finger may wander and still be a tap/hold
         var holdDuration: TimeInterval = 0.30   // lifting before this is a tap
+        /// Trackpad: a finger resting this long is held (moving next drags). Longer than a direct
+        /// hold, so a pause while aiming doesn't become a drag.
+        var grabDuration: TimeInterval = 0.45
         /// Trackpad: after a hold, this much movement presses the button and starts a drag.
         var pressSlop: CGFloat = 3
         /// Trackpad: a still finger lifted within this long of touching is a slow, deliberate click;
@@ -56,6 +59,8 @@ struct TouchInterpreter {
         case grabbed(id: Int, at: CGPoint, t0: TimeInterval)
         /// Direct: held; the finger steers the pointer finely and lifting clicks.
         case aiming(id: Int, last: CGPoint, still: CGPoint, stillSince: TimeInterval)
+        /// Direct: the second hold pressed the button. Tremor within `pressSlop` doesn't drag.
+        case pressed(id: Int, at: CGPoint)
         /// The button is down: dragging.
         case holding(id: Int, last: CGPoint)
         case twoDown(ids: Set<Int>, c0: CGPoint, span0: CGFloat, t0: TimeInterval)
@@ -148,6 +153,20 @@ struct TouchInterpreter {
                 state = .finishing
             }
 
+        case let .pressed(id, at):
+            if n == 1, let p = touches[id] {
+                if p.distance(to: at) > thresholds.pressSlop {
+                    velocity.reset(p, t)
+                    out.append(.pointerDelta(CGVector(dx: p.x - at.x, dy: p.y - at.y), speed: 0, direct: mode == .direct))
+                    drift.add(p, t, moved: true)
+                    state = .holding(id: id, last: p)
+                }
+            } else {
+                out.append(.settle(undoMoves: 0))
+                out.append(.buttonUp)
+                state = n == 0 ? .idle : .finishing
+            }
+
         case let .holding(id, last):
             if n == 1, let p = touches[id] {
                 velocity.add(p, t)
@@ -232,17 +251,23 @@ struct TouchInterpreter {
     /// (a drag); in direct touch the hold aims, and only a second, longer hold presses.
     mutating func tick(time t: TimeInterval) -> [TouchIntent] {
         switch state {
-        case let .oneDown(id, start, last, t0) where t - t0 >= thresholds.holdDuration:
+        case let .oneDown(id, _, last, t0) where mode == .direct && t - t0 >= thresholds.holdDuration:
             velocity.reset(last, t)
-            if mode == .direct {
-                state = .aiming(id: id, last: last, still: last, stillSince: t)
-                return [.grabbed, .aimBegan(at: start)]
+            state = .aiming(id: id, last: last, still: last, stillSince: t)
+            // Under the finger as it is now: the steering that follows starts from here.
+            return [.grabbed, .aimBegan(at: last)]
+        case let .oneDown(id, start, last, t0) where mode == .trackpad && t - t0 >= thresholds.grabDuration:
+            velocity.reset(last, t)
+            if last.distance(to: start) > thresholds.pressSlop {
+                // Creeping, not resting: the finest kind of pointer move, never a drag.
+                state = .oneMoving(id: id, last: last)
+                drift.add(last, t, moved: true)
+                return [.pointerDelta(CGVector(dx: last.x - start.x, dy: last.y - start.y), speed: 0)]
             }
             state = .grabbed(id: id, at: last, t0: t0)
             return [.grabbed]
         case let .aiming(id, last, _, stillSince) where t - stillSince >= thresholds.dragHoldDuration:
-            state = .holding(id: id, last: last)
-            velocity.reset(last, t)
+            state = .pressed(id: id, at: last)
             return [.grabbed, .buttonDown(at: nil)]
         default:
             return []
@@ -253,7 +278,7 @@ struct TouchInterpreter {
     mutating func cancel() -> [TouchIntent] {
         defer { state = .idle }
         switch state {
-        case .holding: return [.settle(undoMoves: 0), .buttonUp]
+        case .holding, .pressed: return [.settle(undoMoves: 0), .buttonUp]
         case .oneMoving, .aiming, .grabbed: return [.settle(undoMoves: 0)]
         default: return []
         }

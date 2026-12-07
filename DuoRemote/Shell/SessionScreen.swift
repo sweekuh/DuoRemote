@@ -9,7 +9,9 @@ struct SessionScreen: View {
     @State private var keyboardShown = false
     @State private var barCollapsed = false
     /// The text box opened itself on a click into text (see `composeRequests`).
-    @State private var composeOpenedItself = false
+    /// The text box's text and hidden-entry state, shared by both layouts' boxes.
+    @State private var composeText = ""
+    @State private var composeSecure = false
     @State private var barHeight: CGFloat = 0
     @State private var safeInsets = EdgeInsets()
     @State private var composeShown = false
@@ -126,7 +128,7 @@ struct SessionScreen: View {
                 if let f = laptopFold, composeShown {
                     let stripTop = deckMode == .keyboard ? f.minY - max((Self.stripHeight - f.height) / 2, 0) : .infinity
                     let top = min(keyboardTop ?? fullSize.height, stripTop)
-                    ComposeBox(session: session, isShown: $composeShown, startsHidden: composeOpenedItself)
+                    ComposeBox(session: session, isShown: $composeShown, text: $composeText, secure: $composeSecure)
                         .padding(.bottom, max(fullSize.height - top, 0) + 6)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .ignoresSafeArea()
@@ -142,10 +144,16 @@ struct SessionScreen: View {
                 keyboardTop = nil
             }
             .onChange(of: composeShown) { was, shown in
-                if was, !shown { session.composeDismissed(); composeOpenedItself = false }
+                if was, !shown {
+                    session.composeDismissed()
+                    composeText = ""
+                    composeSecure = false
+                }
             }
             .onChange(of: session.composeRequests) { _, _ in
-                if !composeShown { composeOpenedItself = true }
+                // Opened by a click into a field on the Mac, which on a pop-up is usually a
+                // password: start hidden, so nothing shows or is learned.
+                if !composeShown { composeSecure = true }
                 withAnimation(.snappy) { barCollapsed = false; composeShown = true }
             }
             .alert(pasteTitle, isPresented: pasteConfirmShown) {
@@ -236,7 +244,7 @@ struct SessionScreen: View {
                 if !barCollapsed {
                     VStack(spacing: 6) {
                         if composeShown {
-                            ComposeBox(session: session, isShown: $composeShown, startsHidden: composeOpenedItself)
+                            ComposeBox(session: session, isShown: $composeShown, text: $composeText, secure: $composeSecure)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                         SessionBar(session: session, coordinator: coordinator, split: barSplit,
@@ -342,6 +350,27 @@ private extension View {
             .font(.title3)
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(.rect)
+    }
+}
+
+/// One-handed zoom, beside the Control switch: in on the pointer to where the Mac's controls are
+/// big enough to aim at, or back out to the whole screen. Works while observing (it's local).
+private struct ZoomButton: View {
+    let session: VNCSession
+
+    var body: some View {
+        Button(session.zoomedIn ? "Zoom out to the whole screen" : "Zoom in on the pointer",
+               systemImage: session.zoomedIn ? "minus.magnifyingglass" : "plus.magnifyingglass") {
+            withAnimation(.snappy) { session.toggleZoom() }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .labelStyle(.iconOnly)
+        .font(.subheadline.weight(.semibold))
+        .frame(width: 44, height: 44)
+        .contentShape(.circle)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .sensoryFeedback(.impact(weight: .light), trigger: session.zoomedIn)
     }
 }
 
@@ -485,7 +514,10 @@ private struct FloatingChrome: View {
                     // Top leading: clear of the Mac's notifications and menu-bar status items,
                     // which are what this app is mostly for.
                     VStack(alignment: .leading, spacing: 8) {
-                        ControlModePill(session: session)
+                        HStack(spacing: 8) {
+                            ControlModePill(session: session)
+                            ZoomButton(session: session)
+                        }
                         if noticeShown {
                             BlockedInputNotice(session: session)
                                 .transition(.move(edge: .top).combined(with: .opacity))

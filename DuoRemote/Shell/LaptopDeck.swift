@@ -125,25 +125,24 @@ struct LaptopKeyStrip: View {
     let session: VNCSession
 
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 6) {
-                // What answers a dialog first; the sticky modifiers last.
-                DeckKey(label: Text("esc").font(.callout.weight(.medium)), accent: .nav) { session.press(.escape) }.frame(width: 50)
-                DeckKey(label: Image(systemName: "return"), accent: .nav) { session.press(.return) }.frame(width: 50)
-                DeckKey(label: Image(systemName: "arrow.right.to.line"), accent: .nav) { session.press(.tab) }.frame(width: 50)
-                DeckKey(label: Image(systemName: "delete.left"), repeats: true, accent: .nav) { session.press(.delete) }.frame(width: 50)
-                ForEach([("arrow.left", VNCKeyCode.leftArrow), ("arrow.up", .upArrow),
-                         ("arrow.down", .downArrow), ("arrow.right", .rightArrow)], id: \.0) { icon, key in
-                    DeckKey(label: Image(systemName: icon), repeats: true, accent: .arrow) { session.press(key) }.frame(width: 50)
-                }
-                ForEach(Modifier.allCases, id: \.self) { m in
-                    DeckModifierKey(session: session, modifier: m).frame(width: 50)
-                }
+        // Twelve keys that always fit, like the iOS keyboard's row: a strip that scrolled let a
+        // swipe toward ⌘ start on esc, and could leave the modifiers out of reach.
+        HStack(spacing: 5) {
+            // What answers a dialog first (Return apart from esc); the sticky modifiers last.
+            DeckKey(label: Text("esc").font(.callout.weight(.medium)), accent: .nav) { session.press(.escape) }.stripKey()
+            DeckKey(label: Image(systemName: "arrow.right.to.line"), accent: .nav) { session.press(.tab) }.stripKey()
+            DeckKey(label: Image(systemName: "delete.left"), repeats: true, accent: .nav) { session.press(.delete) }.stripKey()
+            DeckKey(label: Image(systemName: "return"), accent: .nav) { session.press(.return) }.stripKey()
+            ForEach([("arrow.left", VNCKeyCode.leftArrow), ("arrow.up", .upArrow),
+                     ("arrow.down", .downArrow), ("arrow.right", .rightArrow)], id: \.0) { icon, key in
+                DeckKey(label: Image(systemName: icon), repeats: true, accent: .arrow) { session.press(key) }.stripKey()
             }
-            .frame(height: 42)
-            .padding(.horizontal, 12)
+            ForEach(Modifier.allCases, id: \.self) { m in
+                DeckModifierKey(session: session, modifier: m).stripKey()
+            }
         }
-        .scrollIndicators(.hidden)
+        .frame(height: 42)
+        .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
         .background {
@@ -255,7 +254,13 @@ private struct DeckModePicker: View {
     }
 }
 
-/// A key on the deck: glass, pressable, optional auto-repeat while held.
+private extension View {
+    func stripKey() -> some View { frame(minWidth: 28, maxWidth: 50) }
+}
+
+/// A key on the deck: glass, pressable, optional auto-repeat while held. Repeating keys fire on
+/// press-down; the others on lift inside the key. Any end of the touch, a cancel included (a call,
+/// Notification Center), lets the key up.
 private struct DeckKey<Label: View>: View {
     let label: Label
     var repeats = false
@@ -263,7 +268,8 @@ private struct DeckKey<Label: View>: View {
     var accent: SkyAccent? = nil
     var glow: ModifierState.Mode? = nil
     let action: () -> Void
-    @State private var pressed = false
+    @GestureState private var pressed = false
+    @State private var size: CGSize = .zero
     @State private var repeater = KeyRepeater()
 
     init(label: Label, repeats: Bool = false, tint: Color? = nil, accent: SkyAccent? = nil,
@@ -305,16 +311,16 @@ private struct DeckKey<Label: View>: View {
             .scaleEffect(pressed ? 0.94 : 1)
             .animation(.spring(duration: 0.18), value: pressed)
             .contentShape(.rect)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    guard !pressed else { return }
-                    pressed = true
-                    repeater.begin(repeats: repeats, action)
-                }
-                .onEnded { _ in
-                    pressed = false
-                    repeater.end()
+                .updating($pressed) { _, state, _ in state = true }
+                .onEnded { value in
+                    let inside = CGRect(origin: .zero, size: size).insetBy(dx: -8, dy: -8).contains(value.location)
+                    if !repeats, inside { action() }
                 })
+            .onChange(of: pressed) { _, down in
+                if down, repeats { repeater.begin(repeats: true, action) } else { repeater.end() }
+            }
             .onDisappear { repeater.end() }
             .sensoryFeedback(.impact(weight: .light), trigger: pressed) { _, new in new }
     }
@@ -345,7 +351,8 @@ private struct DeckClickZone: View {
     let session: VNCSession
     let button: VNCMouseButton
     let title: String
-    @State private var down = false
+    /// Resets on any end of the touch, a cancel included, so the button always comes back up.
+    @GestureState private var down = false
 
     var body: some View {
         Text(title)
@@ -354,17 +361,16 @@ private struct DeckClickZone: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background { if down { Rectangle().fill(SkyTheme.shared.navAccent.opacity(0.18)) } }
             .contentShape(.rect)
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    guard !down else { return }
-                    down = true
+            .gesture(DragGesture(minimumDistance: 0).updating($down) { _, state, _ in state = true })
+            .onChange(of: down) { _, isDown in
+                if isDown {
                     session.buttonDown(button)
                     session.display?.viewportDidChange()
-                }
-                .onEnded { _ in
-                    down = false
+                } else {
                     session.buttonUp(button)
-                })
+                }
+            }
+            .onDisappear { if down { session.buttonUp(button) } }
             .sensoryFeedback(.impact(weight: .medium), trigger: down)
             .accessibilityLabel(title)
     }

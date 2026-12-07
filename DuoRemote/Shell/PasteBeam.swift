@@ -28,6 +28,7 @@ extension VNCSession {
         guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
         if KeyMapping.pasteNeedsConfirmation(KeyMapping.pasteLines(text)) {
             pendingPaste = text
+            pasteFromCompose = false
         } else {
             sendPaste(text)
         }
@@ -35,8 +36,16 @@ extension VNCSession {
 
     func confirmPaste() {
         guard let text = pendingPaste else { return }
+        let fromCompose = pasteFromCompose
         pendingPaste = nil
         sendPaste(text)
+        if fromCompose { composePastes += 1 }
+    }
+
+    /// Lines from the text box: confirmed like any multi-line paste, never with Return.
+    func requestComposePaste(_ text: String) {
+        pendingPaste = text
+        pasteFromCompose = true
     }
 
     private func sendPaste(_ text: String) {

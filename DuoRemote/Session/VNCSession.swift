@@ -70,13 +70,22 @@ final class VNCSession {
     /// the whole window is an I-beam, and every click would otherwise reopen it.
     @ObservationIgnored private var autoComposeArmed = true
     /// Clipboard text waiting for the user to confirm before it's typed (multi-line or long).
-    var pendingPaste: String?
+    var pendingPaste: String? {
+        didSet { if pendingPaste == nil, oldValue != nil { pasteFromCompose = false } }
+    }
+    @ObservationIgnored var pasteFromCompose = false
+    /// Counts confirmed pastes that came from the text box: it clears its text on each.
+    var composePastes = 0
+    /// Zoomed in from the whole screen: the zoom button offers to go back out.
+    private(set) var zoomedIn = false
     /// Recent connection events (state, auth, framebuffer, clipboard) for the diagnostics sheet.
     private(set) var eventLog: [String] = []
 
     // MARK: Canvas state (not observed — read by the canvas every frame)
 
-    @ObservationIgnored var viewport = Viewport()
+    @ObservationIgnored var viewport = Viewport() {
+        didSet { if zoomedIn == viewport.isFit { zoomedIn = !viewport.isFit } }
+    }
     /// Pointer position in framebuffer pixels.
     @ObservationIgnored private(set) var pointer: CGPoint = .zero
     @ObservationIgnored private(set) var surface: SurfaceBox?

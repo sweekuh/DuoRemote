@@ -34,24 +34,36 @@ struct TouchInterpreterTests {
 
     @Test mutating func holdThenDragIsButtonDrag() {
         _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
-        #expect(t.tick(time: 0.2).isEmpty)
-        #expect(t.tick(time: 0.31) == [.grabbed])   // nothing pressed yet
-        let move = t.update(touches: [0: CGPoint(x: 140, y: 100)], time: 0.4)
+        #expect(t.tick(time: 0.31).isEmpty)   // a pause while aiming isn't a hold yet
+        #expect(t.tick(time: 0.46) == [.grabbed])   // nothing pressed yet
+        let move = t.update(touches: [0: CGPoint(x: 140, y: 100)], time: 0.5)
         #expect(move == [.buttonDown(at: nil), .pointerDelta(CGVector(dx: 40, dy: 0), speed: 0)])
-        #expect(t.update(touches: [:], time: 0.5) == [.settle(undoMoves: 0), .buttonUp])
+        #expect(t.update(touches: [:], time: 0.6) == [.settle(undoMoves: 0), .buttonUp])
+    }
+
+    /// Touching again and creeping onto a tiny button is a fine move, never a drag.
+    @Test mutating func creepingFingerIsAFineMoveNotADrag() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        #expect(t.update(touches: [0: CGPoint(x: 105, y: 100)], time: 0.3).isEmpty)   // within the tap slop
+        #expect(t.tick(time: 0.46) == [.pointerDelta(CGVector(dx: 5, dy: 0), speed: 0)])
+        let more = t.update(touches: [0: CGPoint(x: 108, y: 100)], time: 0.55)
+        guard case .pointerDelta? = more.first else { Issue.record("no move"); return }
+        let lift = t.update(touches: [:], time: 0.6)
+        #expect(lift.count == 1)
+        if case .settle? = lift.first {} else { Issue.record("expected only a settle, got \(lift)") }
     }
 
     /// Pressing slowly and carefully on a tiny target is still a click.
     @Test mutating func slowPressStillClicks() {
         _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
-        #expect(t.tick(time: 0.31) == [.grabbed])
+        #expect(t.tick(time: 0.46) == [.grabbed])
         #expect(t.update(touches: [:], time: 0.7) == [.click(.left, at: nil)])
     }
 
     /// A thumb resting while the user thinks must not click whatever the pointer is on.
     @Test mutating func restingFingerNeverClicks() {
         _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
-        #expect(t.tick(time: 0.31) == [.grabbed])
+        #expect(t.tick(time: 0.46) == [.grabbed])
         _ = t.update(touches: [0: CGPoint(x: 101, y: 101)], time: 0.6)   // tremor, under the press slop
         #expect(t.tick(time: 2).isEmpty)
         #expect(t.update(touches: [:], time: 2.1).isEmpty)
@@ -60,7 +72,7 @@ struct TouchInterpreterTests {
     /// Resting, then a second finger to pinch for a closer look: still no click.
     @Test mutating func pinchingAfterAHoldNeverClicks() {
         _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
-        _ = t.tick(time: 0.31)
+        _ = t.tick(time: 0.46)
         let out = t.update(touches: [0: CGPoint(x: 100, y: 100), 1: CGPoint(x: 180, y: 100)], time: 0.5)
         #expect(!out.contains { if case .buttonUp = $0 { true } else if case .click = $0 { true } else { false } })
     }
@@ -74,6 +86,13 @@ struct TouchInterpreterTests {
         #expect(d == CGVector(dx: 4, dy: 0))
         #expect(direct)
         #expect(t.update(touches: [:], time: 0.6) == [.settle(undoMoves: 0), .click(.left, at: nil)])
+    }
+
+    @Test mutating func directAimStartsWhereTheFingerIsNow() {
+        t.mode = .direct
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.update(touches: [0: CGPoint(x: 106, y: 100)], time: 0.2)
+        #expect(t.tick(time: 0.31) == [.grabbed, .aimBegan(at: CGPoint(x: 106, y: 100))])
     }
 
     @Test mutating func directAimPinchedIsNotAClick() {
@@ -93,6 +112,18 @@ struct TouchInterpreterTests {
         #expect(t.tick(time: 0.9).isEmpty)
         #expect(t.tick(time: 1.12) == [.grabbed, .buttonDown(at: nil)])
         #expect(t.update(touches: [:], time: 1.3) == [.settle(undoMoves: 0), .buttonUp])
+    }
+
+    /// Just after that press, a tremor doesn't drag; a real move does.
+    @Test mutating func directPressIgnoresTremor() {
+        t.mode = .direct
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.tick(time: 0.31)
+        _ = t.tick(time: 1.12)
+        #expect(t.update(touches: [0: CGPoint(x: 102, y: 100)], time: 1.2).isEmpty)
+        #expect(t.update(touches: [0: CGPoint(x: 110, y: 100)], time: 1.3)
+                == [.pointerDelta(CGVector(dx: 10, dy: 0), speed: 0, direct: true)])
+        #expect(t.cancel() == [.settle(undoMoves: 0), .buttonUp])
     }
 
     @Test mutating func everyEndOfAPointerMoveSettles() {
@@ -122,10 +153,10 @@ struct TouchInterpreterTests {
     /// Hold to press a button, then lift: the release goes where the press was aimed.
     @Test mutating func rollBeforeReleaseIsUndone() {
         _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
-        _ = t.tick(time: 0.31)
-        _ = t.update(touches: [0: CGPoint(x: 103, y: 101)], time: 0.36)
-        _ = t.update(touches: [0: CGPoint(x: 106, y: 103)], time: 0.38)
-        #expect(t.update(touches: [:], time: 0.39) == [.settle(undoMoves: 2), .buttonUp])
+        _ = t.tick(time: 0.46)
+        _ = t.update(touches: [0: CGPoint(x: 103, y: 101)], time: 0.51)
+        _ = t.update(touches: [0: CGPoint(x: 106, y: 103)], time: 0.53)
+        #expect(t.update(touches: [:], time: 0.54) == [.settle(undoMoves: 2), .buttonUp])
     }
 
     @Test mutating func flickIsKept() {
@@ -346,10 +377,57 @@ struct TouchIntentGateTests {
 @MainActor
 struct ComposeAndNamingTests {
     @Test func returnKeyVersusPastedLines() {
-        #expect(ComposeInput.isTypedReturn(old: "hello", new: "hello\n"))
-        #expect(ComposeInput.isTypedReturn(old: "hello", new: "hel\nlo"))   // Return with the caret mid-text
-        #expect(!ComposeInput.isTypedReturn(old: "", new: "rm -rf build\nmake\n"))
-        #expect(!ComposeInput.isTypedReturn(old: "a", new: "a\nb"))
+        #expect(ComposeInput.withoutTypedReturn(old: "hello", new: "hello\n") == "hello")
+        #expect(ComposeInput.withoutTypedReturn(old: "hello", new: "hel\nlo") == "hello")   // caret mid-text
+        #expect(ComposeInput.withoutTypedReturn(old: "a\nb", new: "a\nb\n") == "a\nb")      // pasted lines, then Return
+        #expect(ComposeInput.withoutTypedReturn(old: "", new: "rm -rf build\nmake\n") == nil)
+        #expect(ComposeInput.withoutTypedReturn(old: "a", new: "a\nb") == nil)
+    }
+
+    @Test func passwordsGoOutAsTyped() {
+        #expect(ComposeInput.straightened("it\u{2019}s \u{201C}x\u{201D} \u{2014}force\u{2026}") == "it's \"x\" --force...")
+        #expect(ComposeInput.straightened("Pa55-wörd!") == "Pa55-wörd!")
+    }
+
+    @Test func linesFromTheBoxAreConfirmedThenCleared() {
+        let s = VNCSession.demo()
+        #expect(s.requestControl())
+        s.requestComposePaste("make\nmake test")
+        #expect(s.pendingPaste == "make\nmake test")
+        s.pendingPaste = nil   // Cancel: the box keeps its text
+        #expect(s.composePastes == 0)
+        s.requestComposePaste("make\nmake test")
+        s.confirmPaste()
+        #expect(s.composePastes == 1)
+        s.pendingPaste = "from the clipboard"
+        s.confirmPaste()
+        #expect(s.composePastes == 1)
+    }
+
+    @Test func shortNamesWithTailscaleOffSayTailscaleIsOff() {
+        #expect(Tailnet.looksOff(hostname: "my-mac", route: .unresolved, tunnelUp: false))
+        #expect(!Tailnet.looksOff(hostname: "my-mac", route: .unresolved, tunnelUp: true))
+        #expect(!Tailnet.looksOff(hostname: "my-mac.local", route: .unresolved, tunnelUp: false))
+        #expect(!Tailnet.looksOff(hostname: "my-mac", route: .outside("192.168.1.20"), tunnelUp: false))
+        #expect(!Tailnet.isShortName("10"))
+    }
+
+    @Test func observingDragsLookAround() {
+        let s = VNCSession.demo()
+        s.viewport.setBounds(CGSize(width: 400, height: 300), insets: .zero, displayScale: 3)
+        s.toggleZoom()
+        #expect(s.zoomedIn)
+        let input = InputController(session: s)
+        let before = s.viewport.offset
+        let pointer = s.pointer
+        input.handle([.grabbed, .pointerDelta(CGVector(dx: 20, dy: 0), speed: 300)])
+        #expect(abs(s.viewport.offset.x - before.x - 20) < 0.01)
+        #expect(s.pointer == pointer)
+        #expect(s.lastBlockedInput == nil)
+        input.handle([.click(.left, at: nil)])
+        #expect(s.lastBlockedInput != nil)
+        s.toggleZoom()
+        #expect(!s.zoomedIn)
     }
 
     @Test func onlyThePastedLinesGoToTheMac() {

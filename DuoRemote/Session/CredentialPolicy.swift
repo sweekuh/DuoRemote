@@ -88,16 +88,28 @@ nonisolated enum Tailnet {
         return name.hasSuffix(".ts.net")
     }
 
+    /// A one-word name ("my-mac"): with Tailscale on, MagicDNS answers these.
+    static func isShortName(_ hostname: String) -> Bool {
+        let name = hostname.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return !name.isEmpty && !name.contains(".") && !name.contains(":") && !name.allSatisfy(\.isNumber)
+    }
+
     /// The Mac is set up to be reached over Tailscale (a Tailscale address or a MagicDNS name),
     /// but this device isn't sending to it through Tailscale: Tailscale is off here. There is no
     /// network where such a Mac is right without Tailscale (on cellular, 100.64/10 is the
     /// carrier's own address space), so the app doesn't offer to send the password anyway.
-    static func looksOff(hostname: String, route: TailnetRoute) -> Bool {
+    /// A short name nothing could find, with no Tailscale tunnel up, is most likely MagicDNS.
+    static func looksOff(hostname: String, route: TailnetRoute, tunnelUp: Bool = true) -> Bool {
         switch route {
         case .tailnet: false
         case .outside(let address): isTailscaleAddress(address) || isMagicDNSName(hostname)
-        case .unresolved: isTailscaleAddress(hostname) || isMagicDNSName(hostname)
+        case .unresolved: isTailscaleAddress(hostname) || isMagicDNSName(hostname) || (isShortName(hostname) && !tunnelUp)
         }
+    }
+
+    /// A tunnel interface with a Tailscale address: Tailscale (or a VPN using its range) is on.
+    static func tunnelUp() -> Bool {
+        interfaceNames().contains { address, name in name.hasPrefix("utun") && isTailscaleAddress(address) }
     }
 
     static func isTailnetPath(_ p: Path) -> Bool {

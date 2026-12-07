@@ -1,7 +1,7 @@
 @preconcurrency import RoyalVNCKit
 import SwiftUI
 
-/// Esc, Return, Tab, Delete, arrows (what answers a dialog comes first), right click and zoom,
+/// Esc, Tab, Delete, Return, arrows (what answers a dialog comes first), right click,
 /// then ⌘ ⌥ ⌃ ⇧ (sticky), the keyboard toggle and a trailing accessory slot.
 /// The modifier and navigation groups are separate views so the shell can split them (e.g. around a fold).
 struct KeyBar<Accessory: View>: View {
@@ -95,16 +95,17 @@ struct KeyBarModifierKeys: View {
     }
 }
 
-/// Esc, Return, Tab, Delete, ← ↑ ↓ →. Delete and the arrows repeat while held.
+/// Esc, Tab, Delete, Return, ← ↑ ↓ →. Delete and the arrows repeat while held. Return is kept
+/// apart from esc: on a Mac dialog one is the default button, the other Cancel.
 struct KeyBarNavigationKeys: View {
     let session: VNCSession
 
     var body: some View {
         HStack(spacing: 8) {
             RepeatingKey(session: session, key: .escape, repeats: false, name: "Escape") { Text("esc").font(.callout.weight(.medium)) }
-            RepeatingKey(session: session, key: .return, repeats: false, name: "Return") { Image(systemName: "return") }
             RepeatingKey(session: session, key: .tab, repeats: false, name: "Tab") { Image(systemName: "arrow.right.to.line") }
             RepeatingKey(session: session, key: .delete, repeats: true, name: "Delete") { Image(systemName: "delete.left") }
+            RepeatingKey(session: session, key: .return, repeats: false, name: "Return") { Image(systemName: "return") }
             RepeatingKey(session: session, key: .leftArrow, repeats: true, name: "Left", accent: .arrow) { Image(systemName: "arrow.left") }
             RepeatingKey(session: session, key: .upArrow, repeats: true, name: "Up", accent: .arrow) { Image(systemName: "arrow.up") }
             RepeatingKey(session: session, key: .downArrow, repeats: true, name: "Down", accent: .arrow) { Image(systemName: "arrow.down") }
@@ -113,7 +114,7 @@ struct KeyBarNavigationKeys: View {
     }
 }
 
-/// Right click at the pointer (as well as the two-finger tap), and one-handed zoom.
+/// Right click at the pointer (as well as the two-finger tap).
 struct KeyBarMouseKeys: View {
     let session: VNCSession
     @State private var haptic = 0
@@ -128,16 +129,6 @@ struct KeyBarMouseKeys: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Right click")
-
-            Button {
-                haptic += 1
-                session.toggleZoom()
-            } label: {
-                KeyCap(label: Image(systemName: "plus.magnifyingglass"), state: .off, accent: .nav)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Zoom")
-            .accessibilityHint("Zooms in on the pointer, or back out to the whole screen.")
         }
         .sensoryFeedback(.impact(weight: .light), trigger: haptic)
     }
@@ -201,7 +192,8 @@ private struct KeyCap<Label: View>: View {
     }
 }
 
-/// Fires on press-down; `repeats` keys auto-repeat while held.
+/// Keys that repeat (Delete, arrows) fire on press-down and repeat while held. The others fire
+/// on lift, inside the key, like any button: a swipe along the bar never answers a dialog.
 private struct RepeatingKey<Label: View>: View {
     let session: VNCSession
     let key: VNCKeyCode
@@ -213,13 +205,15 @@ private struct RepeatingKey<Label: View>: View {
     @State private var haptic = 0
 
     var body: some View {
-        Button {} label: {
+        Button {
+            if !repeats { session.press(key) }
+        } label: {
             KeyCap(label: label, state: .off, accent: accent)
         }
         .buttonStyle(PressReportingStyle { pressed in
             if pressed {
                 haptic += 1
-                repeater.begin(repeats: repeats) { [session, key] in session.press(key) }
+                if repeats { repeater.begin(repeats: true) { [session, key] in session.press(key) } }
             } else {
                 repeater.end()
             }

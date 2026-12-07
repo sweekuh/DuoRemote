@@ -134,7 +134,7 @@ final class SessionCoordinator {
             guard !Task.isCancelled else { return }
             // Nothing to send a password to: say why instead of asking for one.
             if !host.allowOutsideTailscale {
-                if Tailnet.looksOff(hostname: host.hostname, route: route) {
+                if Tailnet.looksOff(hostname: host.hostname, route: route, tunnelUp: Tailnet.tunnelUp()) {
                     begin(host, credentials: given, address: nil, blocked: .tailscaleOff)
                     return
                 }
@@ -247,8 +247,11 @@ final class SessionCoordinator {
             retryTask?.cancel()
             retryTask = nil
             let tried = credentials?.username
+            // An address outside Tailscale the user already agreed to: keep it, so the retyped
+            // password can go there without asking again.
+            let approved = credentials?.approvedAddress
             credentials = nil
-            if let host = activeHost { prompt(host, outsideAddress: nil, refusedUsername: tried, refused: true) }
+            if let host = activeHost { prompt(host, outsideAddress: approved, refusedUsername: tried, refused: true) }
         case .disconnected(let failure) where RetryPolicy.shouldRetry(failure):
             scheduleRetry()
         default:

@@ -43,8 +43,13 @@ final class InputController {
     }
 
     private func handle(_ intent: TouchIntent) {
-        // Observing: zoom and pan still work locally; anything that would reach the Mac is dropped.
-        if intent.reachesMac, !session.canSendInput {
+        var intent = intent
+        // Observing: drags look around the Mac's screen locally, and zoom works. A tap or press
+        // that would reach the Mac is dropped, with the notice.
+        if !session.canSendInput, let local = intent.whileObserving {
+            guard let next = local else { return }
+            intent = next
+        } else if intent.reachesMac, !session.canSendInput {
             session.noteBlockedInput()
             return
         }
@@ -75,7 +80,8 @@ final class InputController {
             session.movePointer(to: vp.toContent(at))
             session.aim.hold(at: now)
         case let .buttonDown(at):
-            session.aim.stop()
+            // A direct-touch aim that turned into a drag keeps its loupe until the lift.
+            if !session.aim.holding { session.aim.stop() }
             if let at { session.movePointer(to: vp.toContent(at)) }
             session.buttonDown(.left)
         case .buttonUp:
@@ -173,6 +179,18 @@ extension CGVector {
 }
 
 extension TouchIntent {
+    /// What a drag does while observing: it looks around instead of moving the Mac's pointer.
+    /// nil: not a drag (handled as usual); .some(nil): dropped quietly.
+    var whileObserving: TouchIntent?? {
+        switch self {
+        case let .pointerDelta(d, _, _), let .scroll(d): .some(.pan(d))
+        case let .scrollEnded(v): .some(.panEnded(velocity: v))
+        // Holding before a drag: nothing is pressed, so nothing to say.
+        case .grabbed, .buttonDown: .some(nil)
+        default: nil
+        }
+    }
+
     /// Sends something to the Mac (or moves the pointer that will). Releases don't count:
     /// a held button must always be able to come back up.
     var reachesMac: Bool {

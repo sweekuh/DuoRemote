@@ -26,7 +26,6 @@ struct SessionMenu: View {
                 Label("Text box on click into text", systemImage: "character.cursor.ibeam")
             }
             Section {
-                Button("Zoom to fit", systemImage: "arrow.down.right.and.arrow.up.left") { session.zoomToFit() }
                 Button("Actual pixels", systemImage: "1.magnifyingglass") { session.zoomToActualPixels() }
             }
             Section {
