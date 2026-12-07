@@ -207,11 +207,14 @@ final class SessionCoordinator {
             guard let fresh, fresh.asksForMacPassword, fresh.isActive, !session.holdsSavedPassword(fresh),
                   canTypeSavedPassword, active === session, activeHost?.id == host.id, stillShowing(target, in: session) else {
                 if active === session {
-                    let behind = fresh.map { !$0.isActive } ?? false
-                    session.showToast(behind
-                                      ? "Not typed: the pop-up is behind another window. Tap Bring to front, then try again."
-                                      : "Not typed: the pop-up changed. Look at the card again.",
-                                      symbol: "xmark.circle")
+                    let text = if let fresh, session.holdsSavedPassword(fresh) {
+                        "Already typed: tap the dialog's button to send it."
+                    } else if let fresh, !fresh.isActive {
+                        "Not typed: the pop-up isn\u{2019}t shown as the Mac\u{2019}s active window. Bring it to the front, then try again."
+                    } else {
+                        "Not typed: the pop-up changed. Look at the card again."
+                    }
+                    session.showToast(text, symbol: "xmark.circle")
                 }
                 return false
             }

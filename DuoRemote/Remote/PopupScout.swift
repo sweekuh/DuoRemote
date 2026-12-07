@@ -16,6 +16,10 @@ nonisolated struct PopupButton: Equatable, Sendable {
     /// button: with a Graphite accent the highlighted button is told apart by these, not by hue.
     var face: RGB?
     var backdrop: RGB?
+    /// Not coloured, but greyer-and-darker (or lighter) than the others: likely the highlighted
+    /// button with a Graphite accent. A guess, so it styles the card but never lets a password
+    /// or Return go to the Mac on its own.
+    var isGreyDefault = false
     var center: CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
     /// The pixels the signature covers: the label and a little of the button around it.
     var faceRect: CGRect { rect.insetBy(dx: -0.4 * rect.height, dy: -0.25 * rect.height).integral }
@@ -48,6 +52,9 @@ nonisolated struct Popup: Equatable, Sendable {
     /// Its highlighted button is filled with the accent colour, as it is only while the dialog
     /// is the Mac's active window: typing goes into it, not into the window behind.
     var isActive: Bool { buttons.contains(where: \.isDefault) }
+    /// Active, or probably active (a Graphite accent's grey default): enough to offer typing the
+    /// user's own password, not the saved one.
+    var looksActive: Bool { isActive || buttons.contains(where: \.isGreyDefault) }
 
     var buttonsRect: CGRect { buttons.reduce(CGRect.null) { $0.union($1.rect) } }
 
@@ -199,27 +206,32 @@ nonisolated enum PopupScout {
             return abs(face.luma - backdrop.luma)
         }
         guard distances.allSatisfy({ $0 != nil }) else { return group }
+        // Every button sits on the same dialog: backdrops that disagree hit a field or text.
+        let backdrops = group.compactMap { $0.backdrop?.luma }
+        guard let lo = backdrops.min(), let hi = backdrops.max(), hi - lo <= 10 else { return group }
         let d = distances.map { $0! }
         guard let best = d.indices.max(by: { d[$0] < d[$1] }), d[best] >= 50,
               let face = group[best].face, face.chroma < 30,
               d.indices.allSatisfy({ $0 == best || d[$0] <= d[best] - 35 }) else { return group }
         var out = group
-        out[best].isDefault = true
+        out[best].isGreyDefault = true
         return out
     }
 
     /// The dialog's title as read now, give or take a misread letter or word: reads of the
     /// same text at different scales don't always agree exactly.
+    /// The same words in the same order, with at most one long word misread by one letter: the
+    /// app's name is often the only word that differs between two dialogs, so a different word
+    /// never passes.
     static func titleMatches(_ title: String, in lines: [String]) -> Bool {
         let wanted = words(title)
         guard !wanted.isEmpty else { return true }
-        let key = wordsKey(title)
         return lines.contains { line in
-            let have = Set(words(line))
-            let shared = wanted.filter(have.contains).count
-            if Double(shared) >= 0.8 * Double(wanted.count) { return true }
-            let other = wordsKey(line)
-            return abs(other.count - key.count) <= 2 && editDistance(key, other) <= max(1, key.count / 10)
+            let have = words(line)
+            guard have.count == wanted.count else { return false }
+            let differing = zip(wanted, have).filter { $0 != $1 }
+            guard let (a, b) = differing.first else { return true }
+            return differing.count == 1 && a.count >= 4 && editDistance(a, b) <= 1
         }
     }
 
@@ -583,7 +595,11 @@ nonisolated enum PopupReader {
         let gap = max(rect.height * 0.5, 3)
         let left = at(CGPoint(x: rect.minX - gap, y: rect.midY)), right = at(CGPoint(x: rect.maxX + gap, y: rect.midY))
         let face: RGB? = if let left, let right, abs(left.luma - right.luma) <= 12 { left } else { nil }
-        return (face, at(CGPoint(x: rect.midX, y: rect.minY - 1.6 * rect.height)))
+        // A strip, not one pixel: the median ignores a stray border or letter.
+        let y = rect.minY - 1.6 * rect.height
+        let strip = (0..<5).compactMap { i in at(CGPoint(x: rect.minX + rect.width * CGFloat(i) / 4, y: y)) }
+        let backdrop = strip.count == 5 ? strip.sorted { $0.luma < $1.luma }[2] : nil
+        return (face, backdrop)
     }
 
     private static func pixel(at p: CGPoint, in image: CGImage) -> (UInt8, UInt8, UInt8)? {

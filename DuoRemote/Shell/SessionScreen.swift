@@ -667,7 +667,7 @@ private struct PopupCard: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .accessibilityLabel("Password typed into the dialog")
-        } else if popup.asksForPassword, !popup.isActive, !popup.titleRect.isNull {
+        } else if popup.asksForPassword, !popup.looksActive, !popup.titleRect.isNull {
             // Behind another window, a password would go to that window instead.
             Button {
                 session.bringPopupToFront()
@@ -689,7 +689,7 @@ private struct PopupCard: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
             }
-        } else if popup.asksForPassword, popup.isActive {
+        } else if popup.asksForPassword, popup.looksActive {
             Button {
                 session.requestPasswordEntry()
             } label: {
@@ -708,7 +708,7 @@ private struct PopupCard: View {
             if compact, wasDefault, defaultButton != nil { return "Still open · try Return" }
             if compact, PopupScout.isCancelLike(clicked) { return "Still open · try Esc" }
             return "Still open after the click"
-        case .passwordRefused: return compact ? "Not accepted · check Caps Lock" : "Still asking for the password"
+        case .passwordRefused: return compact ? "Still asking · check Caps Lock" : "Still asking for the password"
         case .passwordTyped:
             if compact, let defaultButton { return "Typed · tap \(defaultButton.label)" }
             return "Password typed"
@@ -717,7 +717,7 @@ private struct PopupCard: View {
             return "In front now"
         case .stillBehind: return "Still behind another window"
         case nil:
-            if popup.asksForPassword, !popup.isActive { return "Pop-up behind another window" }
+            if popup.asksForPassword, !popup.looksActive { return "Pop-up behind another window" }
             return "Pop-up on the Mac"
         }
     }
@@ -753,17 +753,17 @@ private struct PopupCard: View {
         case .inFront(nil):
             "It's the Mac's active window now, so a password goes into it."
         case .stillBehind:
-            "The click didn't bring it forward. Click it on the Mac, or close what's in front of it."
+            "The click didn't bring it forward. Click it on the Mac, or close what's in front of it. If it's already in front, tap its password field on the screen to type."
         case nil:
-            if popup.asksForPassword, !popup.isActive {
-                "A password typed now would go to the window in front of it. Bring it to the front first."
+            if popup.asksForPassword, !popup.looksActive {
+                "A password typed now would go to the window in front of it. Bring it to the front first. If it's already in front, tap its password field on the screen to type."
             } else { nil }
         }
     }
 
     @ViewBuilder private func chips(fill: Bool) -> some View {
         ForEach(Array(popup.buttons.enumerated()), id: \.offset) { _, b in
-            if b.isDefault {
+            if b.isDefault || b.isGreyDefault {
                 Button { session.answer(b) } label: { Text(b.label).frame(maxWidth: fill ? .infinity : nil) }
                     .buttonStyle(.glassProminent)
                     .accessibilityHint("Default button. Clicks it on the Mac")

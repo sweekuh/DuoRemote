@@ -805,9 +805,11 @@ final class VNCSession {
                 dictation.cancel()
                 showToast("Dictation stopped: pop-up on the Mac", symbol: "mic.slash")
             }
+            let before = popupNote
             popupNote = note(for: found, now: now)
             if popup != found { popup = found }
-            if case .passwordRefused = popupNote {
+            // Once, when it's refused: not on every later read of the same dialog.
+            if case .passwordRefused = popupNote, !(popupNote == before && popup?.isSame(as: found) == true) {
                 savedPasswordIn = nil   // a refused password empties the field
                 requestPasswordEntry()
             }
@@ -827,6 +829,7 @@ final class VNCSession {
                 popupPicture = nil
                 popupNote = nil
             }
+            if let held = savedPasswordIn, area.contains(held.buttonsRect) { savedPasswordIn = nil }
             if let dismissed = dismissedPopup, area.contains(dismissed.buttonsRect) {
                 dismissedPopup = nil
                 dismissedPicture = nil
@@ -849,9 +852,9 @@ final class VNCSession {
         if clicked, let last = lastAnswer, last.label.isEmpty {
             // Bring to front: its title was clicked, not a button.
             lastAnswer = nil
-            return found.isActive ? .inFront(clicked: nil) : .stillBehind
+            return found.looksActive ? .inFront(clicked: nil) : .stillBehind
         }
-        if clicked, let last = lastAnswer, !last.popup.isActive, found.isActive {
+        if clicked, let last = lastAnswer, !last.popup.looksActive, found.looksActive {
             lastAnswer = nil
             passwordSentAt = nil
             return .inFront(clicked: last.label)
@@ -869,8 +872,13 @@ final class VNCSession {
             lastAnswer = nil
             return .stillOpen(clicked: last.label, wasDefault: last.wasDefault)
         }
-        // The same dialog keeps its note until it changes.
-        return shown ? popupNote : nil
+        // The same dialog keeps its note until it changes, or what it says is no longer so.
+        guard shown else { return nil }
+        switch popupNote {
+        case .stillBehind where found.looksActive: return nil
+        case .inFront where !found.looksActive: return nil
+        default: return popupNote
+        }
     }
 
     /// The dialog's buttons look exactly as they did when read.
@@ -1041,7 +1049,7 @@ final class VNCSession {
             guard let fresh = await rereadPopup(target) else {
                 return popup == nil ? "The pop-up closed. Nothing was typed." : "The pop-up changed. Nothing was typed."
             }
-            return fresh.isActive ? nil : "The pop-up isn\u{2019}t in front on the Mac. Tap Bring to front, then send. Nothing was typed."
+            return fresh.looksActive ? nil : "The pop-up isn\u{2019}t in front on the Mac. Tap Bring to front, then send. Nothing was typed."
         }
     }
 
@@ -1050,7 +1058,14 @@ final class VNCSession {
     func bringPopupToFront() {
         guard let popup, !popup.titleRect.isNull else { return }
         if !canSendInput { requestControl() }
-        guard canSendInput else { noteBlockedInput(); return }
+        guard canSendInput, let box = surface else { noteBlockedInput(); return }
+        // As for a button: only onto the dialog as read; otherwise read it again first.
+        guard buttonsUnchanged(popup, in: box) else {
+            popupChecking = true
+            pendingScan = pendingScan.union(popup.region)
+            lastScan = -.infinity
+            return
+        }
         movePointer(to: CGPoint(x: popup.titleRect.midX, y: popup.titleRect.midY))
         rawClick()
         let now = ProcessInfo.processInfo.systemUptime
@@ -1058,7 +1073,7 @@ final class VNCSession {
         unsettledReads = 0
         lastAnswer = (popup, "", false, now)
         pendingScan = pendingScan.union(popup.region)
-        lastScan = -.infinity
+        lastScan = now   // give the Mac's redraw a moment to arrive
         popupChecking = true
     }
 
@@ -1098,7 +1113,7 @@ final class VNCSession {
     /// words still there) as read then, or nil. For typing a password into it: the answer is
     /// moments old. What it asks for is as first read; whether it's the active window is now.
     func rereadPopup(_ expected: Popup) async -> Popup? {
-        guard let current = popup, current.isSame(as: expected), await waitForRead(), popup == current,
+        guard let current = popup, current.isSame(as: expected), await waitForRead(), popup?.isSame(as: current) == true,
               status == .connected, let box = surface else { return nil }
         let screen = CGRect(origin: .zero, size: box.size)
         let area = current.region.insetBy(dx: -64, dy: -64).intersection(screen).integral

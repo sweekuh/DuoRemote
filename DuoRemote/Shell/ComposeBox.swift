@@ -112,10 +112,11 @@ struct ComposeBox: View {
         }
         let line = lines.first ?? ""
         guard !line.isEmpty || pressReturn else { return }
-        if secure, !line.isEmpty, session.passwordEntryTarget != nil {
+        if !line.isEmpty, let target = session.passwordEntryTarget {
             // Opened for a dialog (or the lock screen): only into that, still there and in front.
             guard !checkingTarget else { return }
             checkingTarget = true
+            let sent = text
             Task {
                 let problem = await session.passwordEntryProblem()
                 checkingTarget = false
@@ -123,6 +124,8 @@ struct ComposeBox: View {
                     session.showToast(problem, symbol: "xmark.circle")
                     return
                 }
+                // Closed, retargeted or edited meanwhile: nothing goes.
+                guard isShown, session.passwordEntryTarget == target, text == sent else { return }
                 type(line, pressReturn: pressReturn)
             }
             return

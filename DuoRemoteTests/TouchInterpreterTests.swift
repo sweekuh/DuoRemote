@@ -683,28 +683,34 @@ struct PopupScoutTests {
             b.backdrop = grey(bg)
             return b
         }
+        func guessed(_ g: [PopupButton]) -> [Bool] { PopupScout.withGreyDefault(g).map(\.isGreyDefault) }
         // Light mode: the highlighted button is dark grey; the other sits close to the background.
         let light = PopupScout.withGreyDefault([face("Cancel", x: 400, 255, bg: 236), face("OK", x: 600, 120, bg: 236)])
-        #expect(light.map(\.isDefault) == [false, true])
+        #expect(light.map(\.isGreyDefault) == [false, true])
+        // Only a guess: it styles the card, but doesn't count as the Mac's active window.
+        let guess = Popup(buttons: light, region: .zero, asksForPassword: true)
+        #expect(guess.looksActive && !guess.isActive)
         // Dark mode: lighter than the others.
-        let dark = PopupScout.withGreyDefault([face("Cancel", x: 400, 90, bg: 50), face("OK", x: 600, 150, bg: 50)])
-        #expect(dark.map(\.isDefault) == [false, true])
+        #expect(guessed([face("Cancel", x: 400, 90, bg: 50), face("OK", x: 600, 150, bg: 50)]) == [false, true])
         // Behind another window, every button looks alike: none is the highlighted one.
-        let inactive = PopupScout.withGreyDefault([face("Cancel", x: 400, 255, bg: 236), face("OK", x: 600, 250, bg: 236)])
-        #expect(inactive.map(\.isDefault) == [false, false])
+        #expect(guessed([face("Cancel", x: 400, 255, bg: 236), face("OK", x: 600, 250, bg: 236)]) == [false, false])
+        // One backdrop sample landed on a field's border: the samples disagree, so no guess.
+        #expect(guessed([face("Cancel", x: 400, 255, bg: 190), face("OK", x: 600, 255, bg: 236)]) == [false, false])
         // Colours not known: nothing guessed.
-        #expect(PopupScout.withGreyDefault([button("Cancel", x: 400), button("OK", x: 600)]).map(\.isDefault) == [false, false])
+        #expect(guessed([button("Cancel", x: 400), button("OK", x: 600)]) == [false, false])
         // A coloured default is left as it is.
-        let blue = PopupScout.withGreyDefault([face("Cancel", x: 400, 255, bg: 236), button("OK", x: 600, isDefault: true)])
-        #expect(blue.map(\.isDefault) == [false, true])
+        #expect(guessed([face("Cancel", x: 400, 255, bg: 236), button("OK", x: 600, isDefault: true)]) == [false, false])
     }
 
-    @Test func aTitleReadAgainMayDifferByALetter() {
+    @Test func aTitleReadAgainMayDifferByALetterButNotAWord() {
         let title = "Safari wants to make changes."
         #expect(PopupScout.titleMatches(title, in: ["Safari wants to make changes."]))
         #expect(PopupScout.titleMatches(title, in: ["Safarl wants to make changes"]))
         #expect(PopupScout.titleMatches(title, in: ["something else", "safari wants to make chanqes"]))
-        #expect(!PopupScout.titleMatches(title, in: ["Terminal wants to access your contacts."]))
+        // Another app's dialog: the app's name is the only word that differs.
+        #expect(!PopupScout.titleMatches(title, in: ["Terminal wants to make changes."]))
+        #expect(!PopupScout.titleMatches("Mail wants to use your keychain", in: ["Maps wants to use your keychain"]))
+        #expect(!PopupScout.titleMatches(title, in: ["Safari wants to make"]))
         #expect(PopupScout.titleMatches("", in: []))
         #expect(PopupScout.editDistance("kitten", "sitting") == 3)
     }
@@ -939,6 +945,20 @@ struct PopupSessionTests {
         // Shown again, but nothing is clicked without a new tap.
         #expect(s.popup != nil)
         #expect(s.pointer == pointer)
+    }
+
+    @Test func bringToFrontClicksOnlyTheDialogAsRead() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        let popup = try #require(s.popup)
+        #expect(!popup.titleRect.isNull)
+        let allow = popup.buttons[1]
+        paint(CGRect(x: allow.faceRect.minX + 2, y: allow.faceRect.minY + 2, width: 4, height: 4), in: s)
+        let pointer = s.pointer
+        s.bringPopupToFront()
+        // Changed since it was read: read again, nothing clicked.
+        #expect(s.pointer == pointer)
+        #expect(s.popupChecking)
     }
 
     @Test func hiddenTypingGoesOnlyToTheDialogItWasOpenedFor() async throws {
