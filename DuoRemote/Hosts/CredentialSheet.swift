@@ -20,6 +20,8 @@ struct CredentialSheet: View {
     private let outsideAddress: String?
     private let refused: Bool
     private let refusedUsername: String?
+    private enum Field { case account, password }
+    @FocusState private var focus: Field?
 
     init(host: Host, coordinator: SessionCoordinator) {
         self.host = host
@@ -57,8 +59,15 @@ struct CredentialSheet: View {
                         .textContentType(nil)   // not a website login: keep iOS Passwords from offering to save/update it
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .focused($focus, equals: .account)
+                        .submitLabel(.next)
+                        .onSubmit { focus = .password }
                     SecureField("Password", text: $password)
                         .textContentType(nil)
+                        .focused($focus, equals: .password)
+                        // Return connects, but never to a Mac outside Tailscale: that stays a deliberate tap.
+                        .submitLabel(outsideAddress == nil ? .go : .done)
+                        .onSubmit { if outsideAddress == nil, canConnect { connect() } }
                 } header: {
                     Text("\(host.name) (\(host.hostname))")
                 } footer: {
@@ -108,6 +117,7 @@ struct CredentialSheet: View {
                 }
             }
             .task { await loadSavedState() }
+            .onAppear { focus = username.isEmpty ? .account : .password }
         }
     }
 

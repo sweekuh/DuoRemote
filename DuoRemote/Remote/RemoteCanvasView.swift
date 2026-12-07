@@ -251,7 +251,8 @@ final class RemoteCanvasView: UIView, SessionDisplay {
         // over a screen drawn small. It's a tool, not decoration: the Effects setting doesn't hide it.
         if session.isButtonHeld { heldSince = heldSince ?? now } else { heldSince = nil }
         let held = heldSince.map { now - $0 > 0.25 } == true
-        let aiming = session.aim.isAiming(at: now) && Loupe.helpsAiming(scale: session.viewport.scale)
+        let aiming = session.aim.holding
+            || (session.aim.isAiming(at: now) && Loupe.helpsAiming(scale: session.viewport.scale))
         var loupeTarget: Float = (held || aiming) ? 1 : 0
         if Self.fxPreview.contains("-fxLoupe") { loupeTarget = 1 }
         if loupeAmount == 0, loupeTarget > 0 {
@@ -290,10 +291,11 @@ final class RemoteCanvasView: UIView, SessionDisplay {
             let vp = session.viewport
             let src = vp.toView(session.pointer)
             // Placed for its full size, so it grows in place rather than sliding.
-            let c = Loupe.center(source: src, radius: Loupe.radius, clearOfFinger: loupeAvoidsFinger, in: vp.visibleRect)
+            let radius = Loupe.radius(in: vp.visibleRect)
+            let c = Loupe.center(source: src, radius: radius, clearOfFinger: loupeAvoidsFinger, in: vp.visibleRect)
             loupeCenter = c
             fx.loupeOn = 1
-            fx.loupeRadius = Float(max(Loupe.radius * CGFloat(loupeAmount), 1))
+            fx.loupeRadius = Float(max(radius * CGFloat(loupeAmount), 1))
             fx.loupeCenter = SIMD2(Float(c.x), Float(c.y))
             fx.loupeSource = SIMD2(Float(src.x), Float(src.y))
             fx.loupeZoom = Float(Loupe.zoom(scale: vp.scale))

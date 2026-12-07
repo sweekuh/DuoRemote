@@ -263,6 +263,17 @@ final class VNCSession {
 
     // MARK: Pointer (framebuffer pixels)
 
+    /// One-handed zoom: from the whole screen in to where the Mac's controls are big enough to
+    /// aim at, centred on the pointer; from any zoom, back out to the whole screen.
+    func toggleZoom() {
+        if viewport.isFit {
+            viewport.zoom(toScale: max(Viewport.readableScale, viewport.fitScale * 2), around: pointer)
+        } else {
+            viewport.zoomToFit()
+        }
+        display?.viewportDidChange()
+    }
+
     /// Moves the local pointer; the move is sent on the next `flushPointer()` (once per frame).
     func movePointer(to p: CGPoint) {
         guard canSendInput else { noteBlockedInput(); return }

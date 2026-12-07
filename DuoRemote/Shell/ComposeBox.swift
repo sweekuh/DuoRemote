@@ -4,12 +4,21 @@ import SwiftUI
 /// The keyboard's Return key types the text into the Mac and presses Return; the ↑ button types
 /// it without Return. The box clears once the text is sent; while observing nothing is sent and
 /// the text stays (the session screen says why). The lock switches to hidden entry for passwords.
+/// Pasted lines are never run: they go through Paste to Mac's confirmation.
 struct ComposeBox: View {
     let session: VNCSession
     @Binding var isShown: Bool
     @State private var text = ""
-    @State private var secure = false
+    @State private var secure: Bool
     @FocusState private var focused: Bool
+
+    /// - Parameter startsHidden: the box opened itself on a click into text, which on a Mac
+    ///   pop-up is usually a password field: start hidden, so nothing shows or is learned.
+    init(session: VNCSession, isShown: Binding<Bool>, startsHidden: Bool = false) {
+        self.session = session
+        self._isShown = isShown
+        self._secure = State(initialValue: startsHidden)
+    }
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 6) {
@@ -24,7 +33,7 @@ struct ComposeBox: View {
                 if secure {
                     // No autocorrect, prediction, smart punctuation or Passwords autofill: nothing
                     // typed here is learned or suggested later.
-                    SecureField("Password", text: $text)
+                    SecureField(session.canSendInput ? "Password (hidden)" : "Observing · tap Control to send", text: $text)
                         .textContentType(nil)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -34,11 +43,18 @@ struct ComposeBox: View {
                     TextField(session.canSendInput ? "Type or dictate…" : "Observing · tap Control to send",
                               text: $text, axis: .vertical)
                         .lineLimit(1...5)
-                        .onChange(of: text) { _, new in
-                            // A multi-line field inserts "\n" for the Return key: treat it as send + Return.
+                        .onChange(of: text) { old, new in
                             guard new.contains("\n") else { return }
-                            text = new.replacingOccurrences(of: "\n", with: "")
-                            send(pressReturn: true)
+                            text = old
+                            if ComposeInput.isTypedReturn(old: old, new: new) {
+                                send(pressReturn: true)
+                            } else if session.canSendInput {
+                                // Pasted lines: confirmed first, inner breaks typed as Shift-Return,
+                                // and Return never pressed.
+                                session.pendingPaste = ComposeInput.inserted(old: old, new: new)
+                            } else {
+                                session.noteBlockedInput()
+                            }
                         }
                 }
             }
@@ -80,5 +96,19 @@ struct ComposeBox: View {
             text = ""
             focused = true
         }
+    }
+}
+
+enum ComposeInput {
+    /// The keyboard's Return key in the multi-line field: one line break added, nothing else.
+    static func isTypedReturn(old: String, new: String) -> Bool {
+        new.count == old.count + 1 && new.replacingOccurrences(of: "\n", with: "") == old
+    }
+
+    /// What a paste added. The unsent text stays in the box, so it isn't sent twice.
+    static func inserted(old: String, new: String) -> String {
+        let head = zip(old, new).prefix { $0 == $1 }.count
+        let tail = zip(old.dropFirst(head).reversed(), new.dropFirst(head).reversed()).prefix { $0 == $1 }.count
+        return String(new.dropFirst(head).dropLast(tail))
     }
 }

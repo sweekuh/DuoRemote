@@ -317,6 +317,9 @@ final class SessionCoordinator {
     /// Opens a demo session: a built-in test pattern, no network. Lets anyone try the controls
     /// before setting up a Mac.
     func openDemo() {
+        // A Mac still being looked up mustn't replace the demo or put a sign-in sheet over it.
+        cancelTasks()
+        credentialPrompt = nil
         activeHost = Host(name: "Demo", hostname: "demo", username: "")
         active = .demo()
         updateIdleTimer()

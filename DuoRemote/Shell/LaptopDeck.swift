@@ -127,15 +127,17 @@ struct LaptopKeyStrip: View {
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
-                ForEach(Modifier.allCases, id: \.self) { m in
-                    DeckModifierKey(session: session, modifier: m).frame(width: 50)
-                }
+                // What answers a dialog first; the sticky modifiers last.
                 DeckKey(label: Text("esc").font(.callout.weight(.medium)), accent: .nav) { session.press(.escape) }.frame(width: 50)
+                DeckKey(label: Image(systemName: "return"), accent: .nav) { session.press(.return) }.frame(width: 50)
                 DeckKey(label: Image(systemName: "arrow.right.to.line"), accent: .nav) { session.press(.tab) }.frame(width: 50)
                 DeckKey(label: Image(systemName: "delete.left"), repeats: true, accent: .nav) { session.press(.delete) }.frame(width: 50)
                 ForEach([("arrow.left", VNCKeyCode.leftArrow), ("arrow.up", .upArrow),
                          ("arrow.down", .downArrow), ("arrow.right", .rightArrow)], id: \.0) { icon, key in
                     DeckKey(label: Image(systemName: icon), repeats: true, accent: .arrow) { session.press(key) }.frame(width: 50)
+                }
+                ForEach(Modifier.allCases, id: \.self) { m in
+                    DeckModifierKey(session: session, modifier: m).frame(width: 50)
                 }
             }
             .frame(height: 42)

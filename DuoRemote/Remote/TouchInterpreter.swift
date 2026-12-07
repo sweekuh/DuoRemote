@@ -13,6 +13,8 @@ enum TouchIntent: Equatable {
     case click(Button, at: CGPoint?)
     case buttonDown(at: CGPoint?)
     case buttonUp
+    /// Direct touch: a held finger aims. The pointer goes under it and the loupe shows; lifting clicks.
+    case aimBegan(at: CGPoint)
     /// Two-finger scroll: centroid delta.
     case scroll(CGVector)
     case scrollEnded(velocity: CGVector)
@@ -31,6 +33,13 @@ struct TouchInterpreter {
     struct Thresholds {
         var slop: CGFloat = 8              // pt a finger may wander and still be a tap/hold
         var holdDuration: TimeInterval = 0.30   // lifting before this is a tap
+        /// Trackpad: after a hold, this much movement presses the button and starts a drag.
+        var pressSlop: CGFloat = 3
+        /// Trackpad: a still finger lifted within this long of touching is a slow, deliberate click;
+        /// held longer it was resting, and lifting sends nothing.
+        var restDuration: TimeInterval = 1.0
+        /// Direct: an aiming finger held still this long presses the button (drag, long press).
+        var dragHoldDuration: TimeInterval = 0.8
         var twoFingerTapMaxDuration: TimeInterval = 0.30
         var pinchCommitLogRatio: CGFloat = 0.10
         var scrollCommitDistance: CGFloat = 10
@@ -43,6 +52,11 @@ struct TouchInterpreter {
         case idle
         case oneDown(id: Int, start: CGPoint, last: CGPoint, t0: TimeInterval)
         case oneMoving(id: Int, last: CGPoint)
+        /// Trackpad: held still. Nothing is pressed until the finger moves.
+        case grabbed(id: Int, at: CGPoint, t0: TimeInterval)
+        /// Direct: held; the finger steers the pointer finely and lifting clicks.
+        case aiming(id: Int, last: CGPoint, still: CGPoint, stillSince: TimeInterval)
+        /// The button is down: dragging.
         case holding(id: Int, last: CGPoint)
         case twoDown(ids: Set<Int>, c0: CGPoint, span0: CGFloat, t0: TimeInterval)
         case pinching(ids: Set<Int>, lastC: CGPoint, lastSpan: CGFloat)
@@ -93,10 +107,45 @@ struct TouchInterpreter {
             } else {
                 if mode == .direct {
                     out.append(.panEnded(velocity: n == 0 ? velocity.velocity : .zero))
-                } else if touches[id] == nil {
-                    out.append(.settle(undoMoves: drift.movesToUndo(liftTime: t)))
+                } else {
+                    out.append(.settle(undoMoves: touches[id] == nil ? drift.movesToUndo(liftTime: t) : 0))
                 }
                 state = n == 0 ? .idle : .finishing
+            }
+
+        case let .grabbed(id, at, t0):
+            if n == 1, let p = touches[id] {
+                if p.distance(to: at) > thresholds.pressSlop {
+                    // Press where the pointer is, then drag from there.
+                    velocity.reset(p, t)
+                    out.append(.buttonDown(at: nil))
+                    out.append(.pointerDelta(CGVector(dx: p.x - at.x, dy: p.y - at.y), speed: 0))
+                    drift.add(p, t, moved: true)
+                    state = .holding(id: id, last: p)
+                }
+            } else {
+                // A slow press lifted is a click. A finger that rested, or one joined by a second
+                // to pinch, sends nothing: nothing was pressed.
+                if touches[id] == nil, t - t0 < thresholds.restDuration { out.append(.click(.left, at: nil)) }
+                state = n == 0 ? .idle : .finishing
+            }
+
+        case let .aiming(id, last, still, stillSince):
+            if n == 1, let p = touches[id] {
+                velocity.add(p, t)
+                out.append(.pointerDelta(CGVector(dx: p.x - last.x, dy: p.y - last.y), speed: velocity.speed, direct: true))
+                drift.add(p, t, moved: true)
+                let moved = p.distance(to: still) > thresholds.pressSlop
+                state = .aiming(id: id, last: p, still: moved ? p : still, stillSince: moved ? t : stillSince)
+            } else if touches[id] == nil {
+                // Lifted: click where it was aiming, not where the finger rolled to.
+                out.append(.settle(undoMoves: drift.movesToUndo(liftTime: t)))
+                out.append(.click(.left, at: nil))
+                state = n == 0 ? .idle : .finishing
+            } else {
+                // A second finger (to pinch for a closer look): never a click.
+                out.append(.settle(undoMoves: 0))
+                state = .finishing
             }
 
         case let .holding(id, last):
@@ -108,7 +157,7 @@ struct TouchInterpreter {
                 state = .holding(id: id, last: p)
             } else {
                 // Release where the finger was aiming, not where it rolled to as it lifted.
-                if touches[id] == nil { out.append(.settle(undoMoves: drift.movesToUndo(liftTime: t))) }
+                out.append(.settle(undoMoves: touches[id] == nil ? drift.movesToUndo(liftTime: t) : 0))
                 out.append(.buttonUp)
                 state = n == 0 ? .idle : .finishing
             }
@@ -178,19 +227,36 @@ struct TouchInterpreter {
         return out
     }
 
-    /// Call once per frame: fires the hold → button-down transition.
+    /// Call once per frame: fires the hold timers. A hold never presses the mouse button by
+    /// itself, so a resting thumb can't click: on the trackpad, moving after the hold presses
+    /// (a drag); in direct touch the hold aims, and only a second, longer hold presses.
     mutating func tick(time t: TimeInterval) -> [TouchIntent] {
-        guard case let .oneDown(id, start, last, t0) = state, t - t0 >= thresholds.holdDuration else { return [] }
-        state = .holding(id: id, last: last)
-        velocity.reset(last, t)
-        return [.grabbed, .buttonDown(at: mode == .direct ? start : nil)]
+        switch state {
+        case let .oneDown(id, start, last, t0) where t - t0 >= thresholds.holdDuration:
+            velocity.reset(last, t)
+            if mode == .direct {
+                state = .aiming(id: id, last: last, still: last, stillSince: t)
+                return [.grabbed, .aimBegan(at: start)]
+            }
+            state = .grabbed(id: id, at: last, t0: t0)
+            return [.grabbed]
+        case let .aiming(id, last, _, stillSince) where t - stillSince >= thresholds.dragHoldDuration:
+            state = .holding(id: id, last: last)
+            velocity.reset(last, t)
+            return [.grabbed, .buttonDown(at: nil)]
+        default:
+            return []
+        }
     }
 
-    /// Touches were cancelled by the system: release anything held.
+    /// Touches were cancelled by the system: release anything held, and end any aiming.
     mutating func cancel() -> [TouchIntent] {
         defer { state = .idle }
-        if case .holding = state { return [.buttonUp] }
-        return []
+        switch state {
+        case .holding: return [.settle(undoMoves: 0), .buttonUp]
+        case .oneMoving, .aiming, .grabbed: return [.settle(undoMoves: 0)]
+        default: return []
+        }
     }
 
     // MARK: Helpers
@@ -284,9 +350,16 @@ struct LiftOffFilter {
               let refIndex = samples.lastIndex(where: { $0.t <= t - window }) else { return 0 }
         let ref = samples[refIndex]
         let undo = samples[(refIndex + 1)...].filter(\.moved).count
-        guard undo > 0, last.p.distance(to: ref.p) <= maxRoll else { return 0 }
+        let roll = last.p.distance(to: ref.p)
+        guard undo > 0, roll <= maxRoll else { return 0 }
         let before = samples.last { $0.t <= t - window - aimWindow } ?? first
-        return ref.p.distance(to: before.p) <= maxAimTravel ? undo : 0
+        let approach = ref.p.distance(to: before.p)
+        guard approach <= maxAimTravel else { return 0 }
+        // A steady slow approach keeps its last moment. Roll is a burst faster than the approach,
+        // or a turn back against it.
+        let burst = roll / window >= 2 * approach / aimWindow
+        let turnedBack = (last.p.x - ref.p.x) * (ref.p.x - before.p.x) + (last.p.y - ref.p.y) * (ref.p.y - before.p.y) < 0
+        return burst || turnedBack ? undo : 0
     }
 }
 

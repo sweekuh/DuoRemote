@@ -569,9 +569,8 @@ struct HostEditor: View {
         return value
     }
 
-    private var nameError: String? {
-        name.trimmingCharacters(in: .whitespaces).isEmpty ? "Give this Mac a name." : nil
-    }
+    /// The name shown when none is typed: made from the hostname.
+    private var suggestedName: String { HostNaming.suggestedName(for: hostname) }
 
     private var hostnameError: String? {
         hostname.trimmingCharacters(in: .whitespaces).isEmpty ? "Enter the name or IP address of the Mac." : nil
@@ -592,11 +591,6 @@ struct HostEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Mac") {
-                    TextField("Name", text: $name)
-                    if showErrors, let nameError { ErrorText(nameError) }
-                    SymbolPicker(selection: $symbol)
-                }
                 Section {
                     TextField("Hostname", text: $hostname, prompt: Text("my-mac or 100.x.x.x"))
                         .textInputAutocapitalization(.never)
@@ -613,6 +607,10 @@ struct HostEditor: View {
                     Text("Connection")
                 } footer: {
                     Text("With Tailscale, use the MagicDNS name of the Mac (for example my-mac). Turn on MagicDNS in the Tailscale admin console under DNS. An IP address works too.")
+                }
+                Section("Mac") {
+                    TextField("Name", text: $name, prompt: Text(suggestedName.isEmpty ? "Name" : suggestedName))
+                    SymbolPicker(selection: $symbol)
                 }
                 Section {
                     TextField("Account name", text: $username)
@@ -659,13 +657,14 @@ struct HostEditor: View {
     }
 
     private func save() {
-        guard nameError == nil, hostnameError == nil, credentialError == nil, let port else {
+        guard hostnameError == nil, credentialError == nil, let port else {
             showErrors = true
             return
         }
         let trimmedHost = hostname.trimmingCharacters(in: .whitespaces)
         var result = host ?? Host(name: "", hostname: "", username: "")
-        result.name = name.trimmingCharacters(in: .whitespaces)
+        let typedName = name.trimmingCharacters(in: .whitespaces)
+        result.name = typedName.isEmpty ? suggestedName : typedName
         result.hostname = trimmedHost
         result.port = port
         result.username = username.trimmingCharacters(in: .whitespaces)
@@ -735,5 +734,18 @@ private struct SymbolPicker: View {
         }
         .padding(.vertical, 4)
         .sensoryFeedback(.selection, trigger: selection)
+    }
+}
+
+enum HostNaming {
+    /// A display name from a hostname: "studio-mac.tail1234.ts.net" → "Studio Mac". Addresses stay as typed.
+    static func suggestedName(for hostname: String) -> String {
+        let h = hostname.trimmingCharacters(in: .whitespaces)
+        guard !h.isEmpty else { return "" }
+        if h.allSatisfy({ $0.isNumber || $0 == "." }) || h.contains(":") { return h }
+        let first = h.split(separator: ".").first.map(String.init) ?? h
+        return first.split(whereSeparator: { $0 == "-" || $0 == "_" })
+            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            .joined(separator: " ")
     }
 }

@@ -8,6 +8,8 @@ struct SessionScreen: View {
 
     @State private var keyboardShown = false
     @State private var barCollapsed = false
+    /// The text box opened itself on a click into text (see `composeRequests`).
+    @State private var composeOpenedItself = false
     @State private var barHeight: CGFloat = 0
     @State private var safeInsets = EdgeInsets()
     @State private var composeShown = false
@@ -102,7 +104,12 @@ struct SessionScreen: View {
                 hingeFlat = new.hinge?.status == .fullyOpen
             }
             .onChange(of: laptopFold == nil) { _, notLaptop in
-                if notLaptop { keyboardShown = false } else { restoreDeckKeyboard() }
+                if notLaptop {
+                    keyboardShown = false
+                } else {
+                    barCollapsed = false   // laptop pose has no key bar to bring back
+                    restoreDeckKeyboard()
+                }
             }
             .onChange(of: keyboardShown) { _, shown in
                 // iOS dismisses the keyboard when a fold moves the app between screens; in laptop
@@ -119,7 +126,7 @@ struct SessionScreen: View {
                 if let f = laptopFold, composeShown {
                     let stripTop = deckMode == .keyboard ? f.minY - max((Self.stripHeight - f.height) / 2, 0) : .infinity
                     let top = min(keyboardTop ?? fullSize.height, stripTop)
-                    ComposeBox(session: session, isShown: $composeShown)
+                    ComposeBox(session: session, isShown: $composeShown, startsHidden: composeOpenedItself)
                         .padding(.bottom, max(fullSize.height - top, 0) + 6)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .ignoresSafeArea()
@@ -135,9 +142,10 @@ struct SessionScreen: View {
                 keyboardTop = nil
             }
             .onChange(of: composeShown) { was, shown in
-                if was, !shown { session.composeDismissed() }
+                if was, !shown { session.composeDismissed(); composeOpenedItself = false }
             }
             .onChange(of: session.composeRequests) { _, _ in
+                if !composeShown { composeOpenedItself = true }
                 withAnimation(.snappy) { barCollapsed = false; composeShown = true }
             }
             .alert(pasteTitle, isPresented: pasteConfirmShown) {
@@ -228,7 +236,7 @@ struct SessionScreen: View {
                 if !barCollapsed {
                     VStack(spacing: 6) {
                         if composeShown {
-                            ComposeBox(session: session, isShown: $composeShown)
+                            ComposeBox(session: session, isShown: $composeShown, startsHidden: composeOpenedItself)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                         SessionBar(session: session, coordinator: coordinator, split: barSplit,

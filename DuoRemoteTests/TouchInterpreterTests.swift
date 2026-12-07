@@ -35,20 +35,75 @@ struct TouchInterpreterTests {
     @Test mutating func holdThenDragIsButtonDrag() {
         _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
         #expect(t.tick(time: 0.2).isEmpty)
-        #expect(t.tick(time: 0.31) == [.grabbed, .buttonDown(at: nil)])
+        #expect(t.tick(time: 0.31) == [.grabbed])   // nothing pressed yet
         let move = t.update(touches: [0: CGPoint(x: 140, y: 100)], time: 0.4)
-        guard case .pointerDelta? = move.first else { Issue.record("no move"); return }
+        #expect(move == [.buttonDown(at: nil), .pointerDelta(CGVector(dx: 40, dy: 0), speed: 0)])
         #expect(t.update(touches: [:], time: 0.5) == [.settle(undoMoves: 0), .buttonUp])
     }
 
-    @Test mutating func directHoldDragsFinelyNotUnderTheFinger() {
+    /// Pressing slowly and carefully on a tiny target is still a click.
+    @Test mutating func slowPressStillClicks() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        #expect(t.tick(time: 0.31) == [.grabbed])
+        #expect(t.update(touches: [:], time: 0.7) == [.click(.left, at: nil)])
+    }
+
+    /// A thumb resting while the user thinks must not click whatever the pointer is on.
+    @Test mutating func restingFingerNeverClicks() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        #expect(t.tick(time: 0.31) == [.grabbed])
+        _ = t.update(touches: [0: CGPoint(x: 101, y: 101)], time: 0.6)   // tremor, under the press slop
+        #expect(t.tick(time: 2).isEmpty)
+        #expect(t.update(touches: [:], time: 2.1).isEmpty)
+    }
+
+    /// Resting, then a second finger to pinch for a closer look: still no click.
+    @Test mutating func pinchingAfterAHoldNeverClicks() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.tick(time: 0.31)
+        let out = t.update(touches: [0: CGPoint(x: 100, y: 100), 1: CGPoint(x: 180, y: 100)], time: 0.5)
+        #expect(!out.contains { if case .buttonUp = $0 { true } else if case .click = $0 { true } else { false } })
+    }
+
+    @Test mutating func directHoldAimsAndTheLiftClicks() {
         t.mode = .direct
         _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
-        #expect(t.tick(time: 0.31) == [.grabbed, .buttonDown(at: CGPoint(x: 100, y: 100))])
+        #expect(t.tick(time: 0.31) == [.grabbed, .aimBegan(at: CGPoint(x: 100, y: 100))])
         let move = t.update(touches: [0: CGPoint(x: 104, y: 100)], time: 0.4)
         guard case let .pointerDelta(d, _, direct)? = move.first else { Issue.record("no move"); return }
         #expect(d == CGVector(dx: 4, dy: 0))
         #expect(direct)
+        #expect(t.update(touches: [:], time: 0.6) == [.settle(undoMoves: 0), .click(.left, at: nil)])
+    }
+
+    @Test mutating func directAimPinchedIsNotAClick() {
+        t.mode = .direct
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.tick(time: 0.31)
+        let out = t.update(touches: [0: CGPoint(x: 100, y: 100), 1: CGPoint(x: 180, y: 100)], time: 0.5)
+        #expect(out == [.settle(undoMoves: 0)])
+        #expect(t.update(touches: [:], time: 0.6).isEmpty)
+    }
+
+    /// Holding still a second time presses: drags and long presses still work in direct touch.
+    @Test mutating func directSecondHoldPresses() {
+        t.mode = .direct
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.tick(time: 0.31)
+        #expect(t.tick(time: 0.9).isEmpty)
+        #expect(t.tick(time: 1.12) == [.grabbed, .buttonDown(at: nil)])
+        #expect(t.update(touches: [:], time: 1.3) == [.settle(undoMoves: 0), .buttonUp])
+    }
+
+    @Test mutating func everyEndOfAPointerMoveSettles() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.update(touches: [0: CGPoint(x: 130, y: 100)], time: 0.05)
+        // A second finger joins: the move is over (and the loupe must close).
+        #expect(t.update(touches: [0: CGPoint(x: 130, y: 100), 1: CGPoint(x: 200, y: 100)], time: 0.1) == [.settle(undoMoves: 0)])
+        var u = TouchInterpreter()
+        _ = u.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = u.update(touches: [0: CGPoint(x: 130, y: 100)], time: 0.05)
+        #expect(u.cancel() == [.settle(undoMoves: 0)])
     }
 
     // MARK: Lift-off roll
@@ -86,6 +141,18 @@ struct TouchInterpreterTests {
         var x: CGFloat = 100
         for i in 1...25 {
             x += 3   // 150 pt/s
+            _ = t.update(touches: [0: CGPoint(x: x, y: 100)], time: Double(i) * 0.02)
+        }
+        #expect(t.update(touches: [:], time: 0.5) == [.settle(undoMoves: 0)])
+    }
+
+    /// A steady slow approach right up to the lift is deliberate: keep it.
+    @Test mutating func steadySlowApproachIsKept() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.update(touches: [0: CGPoint(x: 110, y: 100)], time: 0.02)
+        var x: CGFloat = 110
+        for i in 2...25 {
+            x += 1   // 50 pt/s
             _ = t.update(touches: [0: CGPoint(x: x, y: 100)], time: Double(i) * 0.02)
         }
         #expect(t.update(touches: [:], time: 0.5) == [.settle(undoMoves: 0)])
@@ -176,6 +243,12 @@ struct PointerSettleTests {
 
 @MainActor
 struct LoupeTests {
+    @Test func shrinksOnAShortCanvas() {
+        #expect(Loupe.radius(in: CGRect(x: 0, y: 0, width: 400, height: 800)) == 92)
+        #expect(Loupe.radius(in: CGRect(x: 0, y: 0, width: 700, height: 300)) == 75)
+        #expect(Loupe.radius(in: CGRect(x: 0, y: 0, width: 200, height: 100)) == 56)
+    }
+
     @Test func magnifiesSmallScreensMore() {
         #expect(Loupe.zoom(scale: 0.1) == 5)
         #expect(abs(Loupe.zoom(scale: 0.2) - 3) < 1e-9)
@@ -234,6 +307,14 @@ struct AimTrackerTests {
         #expect(a.isAiming(at: 5))
     }
 
+    @Test func aDirectHoldShowsItUntilTheLift() {
+        var a = AimTracker()
+        a.hold(at: 5)
+        #expect(a.holding && a.isAiming(at: 5))
+        a.lifted(at: 6)
+        #expect(!a.holding && !a.isAiming(at: 6.1))
+    }
+
     @Test func aClickEndsIt() {
         var a = AimTracker()
         a.moved(speed: 50, at: 0)
@@ -259,5 +340,42 @@ struct TouchIntentGateTests {
         #expect(TouchIntent.scroll(CGVector(dx: 0, dy: 4)).reachesMac)
         #expect(TouchIntent.scrollEnded(velocity: .zero).reachesMac)
         #expect(TouchIntent.grabbed.reachesMac)
+    }
+}
+
+@MainActor
+struct ComposeAndNamingTests {
+    @Test func returnKeyVersusPastedLines() {
+        #expect(ComposeInput.isTypedReturn(old: "hello", new: "hello\n"))
+        #expect(ComposeInput.isTypedReturn(old: "hello", new: "hel\nlo"))   // Return with the caret mid-text
+        #expect(!ComposeInput.isTypedReturn(old: "", new: "rm -rf build\nmake\n"))
+        #expect(!ComposeInput.isTypedReturn(old: "a", new: "a\nb"))
+    }
+
+    @Test func onlyThePastedLinesGoToTheMac() {
+        #expect(ComposeInput.inserted(old: "", new: "make\nmake test") == "make\nmake test")
+        #expect(ComposeInput.inserted(old: "cd app", new: "cd app; make\nls") == "; make\nls")
+        #expect(ComposeInput.inserted(old: "ab", new: "a1\n2b") == "1\n2")
+        #expect(ComposeInput.inserted(old: "aa", new: "aa\naa") == "\naa")
+    }
+
+    @Test func namesComeFromTheHostname() {
+        #expect(HostNaming.suggestedName(for: "studio-mac.tail1234.ts.net") == "Studio Mac")
+        #expect(HostNaming.suggestedName(for: "zachs_mini") == "Zachs Mini")
+        #expect(HostNaming.suggestedName(for: "100.101.102.103") == "100.101.102.103")
+        #expect(HostNaming.suggestedName(for: "fd7a:115c:a1e0::1") == "fd7a:115c:a1e0::1")
+        #expect(HostNaming.suggestedName(for: "  ") == "")
+    }
+
+    @Test func zoomKeyGoesInOnThePointerAndBackOut() {
+        let s = VNCSession.demo()
+        s.viewport.setBounds(CGSize(width: 400, height: 300), insets: .zero, displayScale: 3)
+        #expect(s.viewport.isFit)
+        s.toggleZoom()
+        #expect(abs(s.viewport.scale - Viewport.readableScale) < 1e-9)
+        let centre = s.viewport.toView(s.pointer)
+        #expect(abs(centre.x - 200) < 1 && abs(centre.y - 150) < 1)
+        s.toggleZoom()
+        #expect(s.viewport.isFit)
     }
 }

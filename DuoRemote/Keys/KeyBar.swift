@@ -1,7 +1,8 @@
 @preconcurrency import RoyalVNCKit
 import SwiftUI
 
-/// ⌘ ⌥ ⌃ ⇧ (sticky), Esc, Tab, arrows, keyboard toggle, plus a trailing accessory slot.
+/// Esc, Return, Tab, Delete, arrows (what answers a dialog comes first), right click and zoom,
+/// then ⌘ ⌥ ⌃ ⇧ (sticky), the keyboard toggle and a trailing accessory slot.
 /// The modifier and navigation groups are separate views so the shell can split them (e.g. around a fold).
 struct KeyBar<Accessory: View>: View {
     let session: VNCSession
@@ -47,9 +48,9 @@ struct KeyBar<Accessory: View>: View {
         ScrollView(.horizontal) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
-                    KeyBarModifierKeys(session: session)
-                    KeyBarMouseKeys(session: session)
                     KeyBarNavigationKeys(session: session)
+                    KeyBarMouseKeys(session: session)
+                    KeyBarModifierKeys(session: session)
                 }
                 .padding(.horizontal, 8)
             }
@@ -94,13 +95,14 @@ struct KeyBarModifierKeys: View {
     }
 }
 
-/// Esc, Tab, ← ↑ ↓ →. Arrows repeat while held.
+/// Esc, Return, Tab, Delete, ← ↑ ↓ →. Delete and the arrows repeat while held.
 struct KeyBarNavigationKeys: View {
     let session: VNCSession
 
     var body: some View {
         HStack(spacing: 8) {
             RepeatingKey(session: session, key: .escape, repeats: false, name: "Escape") { Text("esc").font(.callout.weight(.medium)) }
+            RepeatingKey(session: session, key: .return, repeats: false, name: "Return") { Image(systemName: "return") }
             RepeatingKey(session: session, key: .tab, repeats: false, name: "Tab") { Image(systemName: "arrow.right.to.line") }
             RepeatingKey(session: session, key: .delete, repeats: true, name: "Delete") { Image(systemName: "delete.left") }
             RepeatingKey(session: session, key: .leftArrow, repeats: true, name: "Left", accent: .arrow) { Image(systemName: "arrow.left") }
@@ -111,21 +113,33 @@ struct KeyBarNavigationKeys: View {
     }
 }
 
-/// Right click at the pointer (as well as the two-finger tap).
+/// Right click at the pointer (as well as the two-finger tap), and one-handed zoom.
 struct KeyBarMouseKeys: View {
     let session: VNCSession
     @State private var haptic = 0
 
     var body: some View {
-        Button {
-            haptic += 1
-            session.click(.right)
-        } label: {
-            KeyCap(label: Image(systemName: "contextualmenu.and.cursorarrow"), state: .off, accent: .nav)
+        HStack(spacing: 8) {
+            Button {
+                haptic += 1
+                session.click(.right)
+            } label: {
+                KeyCap(label: Image(systemName: "contextualmenu.and.cursorarrow"), state: .off, accent: .nav)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Right click")
+
+            Button {
+                haptic += 1
+                session.toggleZoom()
+            } label: {
+                KeyCap(label: Image(systemName: "plus.magnifyingglass"), state: .off, accent: .nav)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Zoom")
+            .accessibilityHint("Zooms in on the pointer, or back out to the whole screen.")
         }
-        .buttonStyle(.plain)
         .sensoryFeedback(.impact(weight: .light), trigger: haptic)
-        .accessibilityLabel("Right click")
     }
 }
 

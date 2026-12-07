@@ -4,13 +4,18 @@ import Foundation
 /// The precision loupe: a magnifier over the remote screen while the user aims at something
 /// small (a held drag, or steering the pointer slowly). Geometry only; the shader draws it.
 enum Loupe {
-    static let radius: CGFloat = 92
+    static let maxRadius: CGFloat = 92
     /// Direct touch: the finger covers the pointer, so the lens sits this far from it.
     static let lift: CGFloat = 124
     /// Mac pixels are magnified to about this many points, so its controls are big enough to aim at.
     static let targetScale: CGFloat = 0.6
     static let minZoom: CGFloat = 2.2
     static let maxZoom: CGFloat = 5
+
+    /// Smaller on a short canvas (landscape, laptop pose), so it never hides most of the screen.
+    static func radius(in area: CGRect) -> CGFloat {
+        min(maxRadius, max(56, 0.25 * min(area.width, area.height)))
+    }
 
     /// Magnification for a screen drawn at `scale` points per Mac pixel.
     static func zoom(scale: CGFloat) -> CGFloat {
@@ -58,6 +63,8 @@ struct AimTracker {
 
     private var since: TimeInterval?
     private var fingerDown = false
+    /// A direct-touch hold is aiming: the loupe shows over the finger, however big the screen is drawn.
+    private(set) var holding = false
     private var liftedAt: TimeInterval = -.infinity
 
     mutating func moved(speed: CGFloat, at t: TimeInterval) {
@@ -67,15 +74,29 @@ struct AimTracker {
         if speed >= fast { since = nil } else if speed <= slow, since == nil { since = t }
     }
 
+    /// A direct-touch hold began aiming.
+    mutating func hold(at t: TimeInterval) {
+        holding = true
+        fingerDown = true
+        since = t
+    }
+
+    /// The finger lifted, or the gesture ended some other way.
     mutating func lifted(at t: TimeInterval) {
         fingerDown = false
         liftedAt = t
+        // A direct-touch aim ends with its finger; there's no tap to come.
+        if holding { holding = false; since = nil }
     }
 
     /// Clicked, pressed, scrolled or zoomed: the aiming is over.
-    mutating func stop() { since = nil }
+    mutating func stop() {
+        since = nil
+        holding = false
+    }
 
     func isAiming(at t: TimeInterval) -> Bool {
+        if holding { return true }
         guard let since, t - since >= settleDelay else { return false }
         return fingerDown || t - liftedAt <= linger
     }

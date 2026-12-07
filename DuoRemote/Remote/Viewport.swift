@@ -101,6 +101,16 @@ struct Viewport: Equatable {
         applyFit()
     }
 
+    /// Where a Mac's controls are big enough to aim at with a thumb (points per Mac pixel).
+    static let readableScale: CGFloat = 0.4
+
+    /// Zooms to `s`, centred on `contentPoint`.
+    mutating func zoom(toScale s: CGFloat, around contentPoint: CGPoint) {
+        guard hasContent else { return }
+        setScale(s, keeping: contentPoint)
+        isFit = abs(scale - fitScale) < 0.0001
+    }
+
     /// 1 remote pixel → 1 device pixel, centred on `contentPoint`.
     mutating func zoomToActualPixels(around contentPoint: CGPoint) {
         guard hasContent else { return }
