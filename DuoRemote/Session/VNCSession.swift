@@ -136,6 +136,7 @@ final class VNCSession {
     /// Reads in a row that found the dialog's pixels changing (a see-through dialog over a
     /// video): after a few, it's taken as read.
     @ObservationIgnored private var unsettledReads = 0
+    @ObservationIgnored private var unsettledFor: Popup?
     /// The last scroll sent: the screen moving under it is the user's own doing.
     @ObservationIgnored private var lastScrollAt: TimeInterval = -.infinity
     /// A read is under way: another waits rather than reading the same pixels twice.
@@ -147,7 +148,13 @@ final class VNCSession {
     /// Clicks on dialog buttons so far: a read that started before one is out of date.
     @ObservationIgnored private var answers = 0
     @ObservationIgnored private var lastAnswer: (popup: Popup, label: String, wasDefault: Bool, t: TimeInterval)?
-    @ObservationIgnored private var pendingAnswer: (label: String, at: CGPoint, t: TimeInterval)?
+    /// A tap on a button that was being checked: clicked once the same dialog is read again.
+    @ObservationIgnored private var pendingAnswer: (popup: Popup, label: String, at: CGPoint, t: TimeInterval)?
+    /// The dialog whose field holds the saved password, typed and not yet refused: it isn't
+    /// offered again, and if the dialog stays after a click, it was the saved one that failed.
+    @ObservationIgnored private var savedPasswordIn: Popup?
+    /// What hidden typing was opened for: before a password goes from it, that's checked again.
+    @ObservationIgnored private(set) var passwordEntryTarget: PasswordEntryTarget?
     @ObservationIgnored private var lockedHereAt: TimeInterval?
     @ObservationIgnored private var unlockCheck: Task<Void, Never>?
     @ObservationIgnored private var lockCheck: Task<Void, Never>?
@@ -690,6 +697,11 @@ final class VNCSession {
         case passwordRefused(saved: Bool)
         /// The saved password was typed into it; it hasn't been sent yet.
         case passwordTyped
+        /// It was behind another window: the click (`clicked`, or its title) brought it to the
+        /// front without answering it.
+        case inFront(clicked: String?)
+        /// Its title was clicked and it still isn't the active window.
+        case stillBehind
     }
 
     /// Watches for dialogs while the session screen is shown (its `.task` runs this).
@@ -773,6 +785,9 @@ final class VNCSession {
         // It changed while it was read: read it again, a few times. A see-through dialog over a
         // video never holds still; after that its words are enough.
         if let found, !buttonsUnchanged(found, in: box) {
+            // Counted per dialog: another one starts from scratch.
+            if let last = unsettledFor, !last.isSame(as: found) { unsettledReads = 0 }
+            unsettledFor = found
             unsettledReads += 1
             if unsettledReads < 3 {
                 pendingScan = pendingScan.union(found.region)
@@ -791,11 +806,15 @@ final class VNCSession {
                 showToast("Dictation stopped: pop-up on the Mac", symbol: "mic.slash")
             }
             popupNote = note(for: found, now: now)
-            if case .passwordRefused = popupNote { requestPasswordEntry() }
             if popup != found { popup = found }
+            if case .passwordRefused = popupNote {
+                savedPasswordIn = nil   // a refused password empties the field
+                requestPasswordEntry()
+            }
             popupPicture = result?.picture.map { UIImage(cgImage: $0, scale: 2, orientation: .up) }
             popupReadAt = now
-            if let wanted = pendingAnswer, now - wanted.t < 4,
+            if let wanted = pendingAnswer, now - wanted.t < 4, found.isSame(as: wanted.popup),
+               PopupScout.titleMatches(wanted.popup.titleText, in: result?.lines ?? []),
                let b = found.buttons.first(where: { $0.label == wanted.label && $0.center.distance(to: wanted.at) < 24 }) {
                 // Tapped while it was being checked: the same button is still there, so click it.
                 pendingAnswer = nil
@@ -803,6 +822,7 @@ final class VNCSession {
             }
         } else {
             if let current = popup, area.contains(current.buttonsRect) {
+                savedPasswordIn = nil
                 popup = nil
                 popupPicture = nil
                 popupNote = nil
@@ -811,7 +831,7 @@ final class VNCSession {
                 dismissedPopup = nil
                 dismissedPicture = nil
             }
-            if let last = lastAnswer, now - last.t < 6, area.contains(last.popup.buttonsRect) {
+            if let last = lastAnswer, now - last.t < 6, !last.label.isEmpty, area.contains(last.popup.buttonsRect) {
                 lastAnswer = nil
                 answered += 1
                 showToast("Answered", symbol: "checkmark.circle.fill")
@@ -824,6 +844,18 @@ final class VNCSession {
     private func note(for found: Popup, now: TimeInterval) -> PopupNote? {
         let shown = popup?.isSame(as: found) == true
         let clicked = lastAnswer.map { now - $0.t < 6 && found.isSame(as: $0.popup) } ?? false
+        // A click on a dialog behind another window only brings it to the front (its highlighted
+        // button turns blue, which is a redraw, not a refusal).
+        if clicked, let last = lastAnswer, last.label.isEmpty {
+            // Bring to front: its title was clicked, not a button.
+            lastAnswer = nil
+            return found.isActive ? .inFront(clicked: nil) : .stillBehind
+        }
+        if clicked, let last = lastAnswer, !last.popup.isActive, found.isActive {
+            lastAnswer = nil
+            passwordSentAt = nil
+            return .inFront(clicked: last.label)
+        }
         if found.asksForPassword, let sent = passwordSentAt, now - sent < 8, shown || clicked {
             passwordSentAt = nil
             // A refused password shakes the dialog and empties its field; a dialog that ignored
@@ -867,7 +899,7 @@ final class VNCSession {
         guard canSendInput, let box = surface else { noteBlockedInput(); return false }
         guard button.signature != 0, Self.signature(of: button, in: box) == button.signature else {
             popupChecking = true
-            pendingAnswer = (button.label, button.center, ProcessInfo.processInfo.systemUptime)
+            pendingAnswer = (popup, button.label, button.center, ProcessInfo.processInfo.systemUptime)
             pendingScan = pendingScan.union(popup.region)
             lastScan = -.infinity
             return false
@@ -879,7 +911,7 @@ final class VNCSession {
     private func click(_ button: PopupButton, in popup: Popup) {
         // Any button but a cancel one sends the password (Allow and Always Allow both do): if
         // the dialog stays, it may have been refused.
-        if !PopupScout.isCancelLike(button.label), popup.asksForPassword || popupNote == .passwordTyped { notePasswordSent() }
+        if !PopupScout.isCancelLike(button.label), popup.asksForPassword || popupNote == .passwordTyped { notePasswordSent(for: popup) }
         movePointer(to: button.center)
         rawClick()
         didAnswer(popup, clicked: button.label, wasDefault: button.isDefault)
@@ -896,7 +928,7 @@ final class VNCSession {
         guard let popup, let button = popup.buttons.first(where: \.isDefault) else { return }
         if !canSendInput { requestControl() }
         guard canSendInput else { noteBlockedInput(); return }
-        if popup.asksForPassword || popupNote == .passwordTyped { notePasswordSent() }
+        if popup.asksForPassword || popupNote == .passwordTyped { notePasswordSent(for: popup) }
         rawTap(.return)
         didAnswer(popup, clicked: button.label, wasDefault: true)
     }
@@ -930,6 +962,7 @@ final class VNCSession {
     private func didAnswer(_ popup: Popup, clicked label: String, wasDefault: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
         answers += 1
+        unsettledReads = 0
         lastAnswer = (popup, label, wasDefault, now)
         self.popup = nil
         popupPicture = nil
@@ -943,6 +976,9 @@ final class VNCSession {
     /// Hides the offered dialog until a different one appears. While it may still be there,
     /// shortcuts and dictation don't type.
     func dismissPopup() {
+        pendingAnswer = nil
+        popupChecking = false
+        unsettledReads = 0
         dismissedPopup = popup
         dismissedPicture = popupPicture
         dismissedNote = popupNote
@@ -954,6 +990,8 @@ final class VNCSession {
     /// Brings back the hidden dialog, and reads it again (it may have changed or gone).
     func unhidePopup() {
         guard let hidden = dismissedPopup else { return }
+        pendingAnswer = nil
+        unsettledReads = 0
         dismissedPopup = nil
         popup = hidden
         popupPicture = dismissedPicture
@@ -971,18 +1009,73 @@ final class VNCSession {
         display?.viewportDidChange()
     }
 
-    /// The dialog wants a password: the screen opens hidden typing (iOS Passwords can fill it).
-    func requestPasswordEntry() { passwordRequests += 1 }
+    /// What hidden typing was opened for.
+    enum PasswordEntryTarget: Equatable {
+        case dialog(Popup)
+        case lockScreen
+    }
+
+    /// The dialog wants a password: the screen opens hidden typing (iOS Passwords can fill it),
+    /// tied to that dialog (or the lock screen), so the password doesn't go elsewhere if it went.
+    func requestPasswordEntry() {
+        passwordEntryTarget = if let popup { .dialog(popup) } else if macLocked { .lockScreen } else { nil }
+        passwordRequests += 1
+    }
+
+    /// Hidden typing is for anything the Mac has in front again (closed, or opened by a click).
+    func forgetPasswordEntryTarget() { passwordEntryTarget = nil }
+
+    /// Why a password from hidden typing mustn't go now, or nil if it may: what it was opened for
+    /// is still there, and (a dialog) still the Mac's active window.
+    func passwordEntryProblem() async -> String? {
+        switch passwordEntryTarget {
+        case nil:
+            return nil
+        case .lockScreen:
+            return macLocked ? nil : "The Mac isn\u{2019}t locked any more. Nothing was typed."
+        case .dialog(let target):
+            if popup == nil, let hidden = dismissedPopup, hidden.isSame(as: target) {
+                return "The pop-up is hidden. Show it, then send. Nothing was typed."
+            }
+            guard popup?.isSame(as: target) == true else { return "The pop-up closed. Nothing was typed." }
+            guard let fresh = await rereadPopup(target) else {
+                return popup == nil ? "The pop-up closed. Nothing was typed." : "The pop-up changed. Nothing was typed."
+            }
+            return fresh.isActive ? nil : "The pop-up isn\u{2019}t in front on the Mac. Tap Bring to front, then send. Nothing was typed."
+        }
+    }
+
+    /// Clicks the dialog's title line: that brings a dialog behind another window to the front,
+    /// without answering it. Then reads it again.
+    func bringPopupToFront() {
+        guard let popup, !popup.titleRect.isNull else { return }
+        if !canSendInput { requestControl() }
+        guard canSendInput else { noteBlockedInput(); return }
+        movePointer(to: CGPoint(x: popup.titleRect.midX, y: popup.titleRect.midY))
+        rawClick()
+        let now = ProcessInfo.processInfo.systemUptime
+        answers += 1   // a read already under way shows it from before
+        unsettledReads = 0
+        lastAnswer = (popup, "", false, now)
+        pendingScan = pendingScan.union(popup.region)
+        lastScan = -.infinity
+        popupChecking = true
+    }
 
     /// A password just went in: if its dialog (or the lock screen) stays, the card says so.
-    func notePasswordSent() {
-        if popup == nil, macLocked {
+    func notePasswordSent(for dialog: Popup? = nil) {
+        if popup == nil, dialog == nil, macLocked {
             startUnlockCheck(saved: lockNote == .typed)
             return
         }
+        let target = dialog ?? popup
         sentPasswordWasSaved = popupNote == .passwordTyped
+            || (target.map { t in savedPasswordIn?.isSame(as: t) == true } ?? false)
         passwordSentAt = ProcessInfo.processInfo.systemUptime
     }
+
+    /// The saved password is already in this dialog's field: typing it again would double it.
+    func holdsSavedPassword(_ dialog: Popup) -> Bool { savedPasswordIn?.isSame(as: dialog) == true }
 
     /// The saved password was typed on the Mac (not sent). The card it was typed for says
     /// what's next.
@@ -992,6 +1085,7 @@ final class VNCSession {
             lockNote = .typed
         } else if let popup, popup.asksForPassword {
             popupNote = .passwordTyped
+            savedPasswordIn = popup
             // Read it again so its picture shows the filled field.
             pendingScan = pendingScan.union(popup.region)
             lastScan = -.infinity
@@ -1014,12 +1108,12 @@ final class VNCSession {
             return PopupReader.read(image, origin: area.origin, screen: box.size, recent: current.buttonsRect)
         }.value
         reading = false
-        let title = PopupScout.wordsKey(current.titleText)
         guard surface?.surface === box.surface, status == .connected, popup?.isSame(as: current) == true,
               let result, let found = result.popup, found.isSame(as: current),
-              title.isEmpty || result.lines.contains(where: { PopupScout.wordsKey($0) == title }) else { return nil }
+              PopupScout.titleMatches(current.titleText, in: result.lines) else { return nil }
         return Popup(buttons: found.buttons, region: current.region, asksForPassword: current.asksForPassword,
-                     asksForMacPassword: current.asksForMacPassword, titleText: current.titleText)
+                     asksForMacPassword: current.asksForMacPassword, titleText: current.titleText,
+                     titleRect: current.titleRect)
     }
 
     // MARK: Lock screen
@@ -1277,10 +1371,13 @@ final class VNCSession {
         dismissedPicture = nil
         dismissedNote = nil
         unsettledReads = 0
+        unsettledFor = nil
         pendingScan = .null
         pendingRecent = .null
         pendingAnswer = nil
         lastAnswer = nil
+        savedPasswordIn = nil
+        passwordEntryTarget = nil
     }
 
     // MARK: View commands

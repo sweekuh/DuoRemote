@@ -203,10 +203,14 @@ final class SessionCoordinator {
         case .dialog(let popup):
             // The same dialog, still the Mac's active window (so the password goes into it, not
             // the window behind), still in macOS's words for its own password.
-            guard let fresh = await session.rereadPopup(popup), fresh.asksForMacPassword, fresh.isActive,
+            let fresh = await session.rereadPopup(popup)
+            guard let fresh, fresh.asksForMacPassword, fresh.isActive, !session.holdsSavedPassword(fresh),
                   canTypeSavedPassword, active === session, activeHost?.id == host.id, stillShowing(target, in: session) else {
                 if active === session {
-                    session.showToast("Not typed: the pop-up changed, or isn\u{2019}t the Mac\u{2019}s active window. Click it on the Mac, then try again.",
+                    let behind = fresh.map { !$0.isActive } ?? false
+                    session.showToast(behind
+                                      ? "Not typed: the pop-up is behind another window. Tap Bring to front, then try again."
+                                      : "Not typed: the pop-up changed. Look at the card again.",
                                       symbol: "xmark.circle")
                 }
                 return false

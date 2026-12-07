@@ -12,9 +12,19 @@ nonisolated struct PopupButton: Equatable, Sendable {
     /// The button's face as read (a hash of its pixels around the label), so a tap can check it
     /// is still there, unchanged, before clicking. 0 = not known.
     var signature: UInt64 = 0
+    /// The colour of the button's face beside its label, and of the dialog just above the
+    /// button: with a Graphite accent the highlighted button is told apart by these, not by hue.
+    var face: RGB?
+    var backdrop: RGB?
     var center: CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
     /// The pixels the signature covers: the label and a little of the button around it.
     var faceRect: CGRect { rect.insetBy(dx: -0.4 * rect.height, dy: -0.25 * rect.height).integral }
+}
+
+nonisolated struct RGB: Equatable, Sendable {
+    let r: UInt8, g: UInt8, b: UInt8
+    var luma: Int { (299 * Int(r) + 587 * Int(g) + 114 * Int(b)) / 1000 }
+    var chroma: Int { Int(max(r, g, b)) - Int(min(r, g, b)) }
 }
 
 /// A dialog on the Mac's screen: its row of buttons, left to right as on the Mac.
@@ -32,6 +42,8 @@ nonisolated struct Popup: Equatable, Sendable {
     /// The dialog's top line of text (its title, usually): a different dialog with the same
     /// buttons in the same place doesn't pass for this one.
     var titleText = ""
+    /// Where that line is: clicking it brings the dialog to the front without answering it.
+    var titleRect = CGRect.null
 
     /// Its highlighted button is filled with the accent colour, as it is only while the dialog
     /// is the Mac's active window: typing goes into it, not into the window behind.
@@ -170,10 +182,68 @@ nonisolated enum PopupScout {
         let mentionsPassword = text.contains { $0.text.range(of: "password", options: .caseInsensitive) != nil }
         let touchID = group.contains { $0.label == "Use Password..." }
         let asks = mentionsPassword && !touchID
-        let title = text.min { $0.rect.minY < $1.rect.minY }?.text ?? ""
-        return Popup(buttons: macOrder(group), region: region, asksForPassword: asks,
+        let top = text.min { $0.rect.minY < $1.rect.minY }
+        return Popup(buttons: macOrder(withGreyDefault(group)), region: region, asksForPassword: asks,
                      asksForMacPassword: asks && isMacPasswordPrompt(text.map(\.text).joined(separator: " ")),
-                     titleText: title)
+                     titleText: top?.text ?? "", titleRect: top?.rect ?? .null)
+    }
+
+    /// With a Graphite accent no button has a coloured face, but the highlighted one still
+    /// stands out: a grey face far from the dialog's background (dark in light mode, light in
+    /// dark mode) where the others sit close to it. An inactive dialog's buttons all look alike,
+    /// so none is marked.
+    static func withGreyDefault(_ group: [PopupButton]) -> [PopupButton] {
+        guard group.count >= 2, !group.contains(where: \.isDefault) else { return group }
+        let distances = group.map { b -> Int? in
+            guard let face = b.face, let backdrop = b.backdrop else { return nil }
+            return abs(face.luma - backdrop.luma)
+        }
+        guard distances.allSatisfy({ $0 != nil }) else { return group }
+        let d = distances.map { $0! }
+        guard let best = d.indices.max(by: { d[$0] < d[$1] }), d[best] >= 50,
+              let face = group[best].face, face.chroma < 30,
+              d.indices.allSatisfy({ $0 == best || d[$0] <= d[best] - 35 }) else { return group }
+        var out = group
+        out[best].isDefault = true
+        return out
+    }
+
+    /// The dialog's title as read now, give or take a misread letter or word: reads of the
+    /// same text at different scales don't always agree exactly.
+    static func titleMatches(_ title: String, in lines: [String]) -> Bool {
+        let wanted = words(title)
+        guard !wanted.isEmpty else { return true }
+        let key = wordsKey(title)
+        return lines.contains { line in
+            let have = Set(words(line))
+            let shared = wanted.filter(have.contains).count
+            if Double(shared) >= 0.8 * Double(wanted.count) { return true }
+            let other = wordsKey(line)
+            return abs(other.count - key.count) <= 2 && editDistance(key, other) <= max(1, key.count / 10)
+        }
+    }
+
+    static func words(_ text: String) -> [String] {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+    }
+
+    static func editDistance(_ a: String, _ b: String) -> Int {
+        let a = Array(a), b = Array(b)
+        guard !a.isEmpty else { return b.count }
+        guard !b.isEmpty else { return a.count }
+        var row = Array(0...b.count)
+        for i in 1...a.count {
+            var prev = row[0]
+            row[0] = i
+            for j in 1...b.count {
+                let cur = row[j]
+                row[j] = min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] == b[j - 1] ? 0 : 1))
+                prev = cur
+            }
+        }
+        return row[b.count]
     }
 
     /// Text compared as words, not as read: case, spaces and punctuation vary between reads.
@@ -424,6 +494,7 @@ nonisolated enum PopupReader {
                 let rect = toScreen(box)
                 var button = PopupButton(label: m.label, rect: rect, isDefault: isDefault(rect, in: image, origin: origin))
                 button.signature = signature(of: button.faceRect, in: image, origin: origin)
+                (button.face, button.backdrop) = colours(around: rect, in: image, origin: origin)
                 buttons.append(button)
             }
         }
@@ -502,6 +573,17 @@ nonisolated enum PopupReader {
             guard let (r, g, b) = pixel(at: CGPoint(x: p.x - origin.x, y: p.y - origin.y), in: image) else { return false }
             return PopupScout.isAccent(red: r, green: g, blue: b)
         }
+    }
+
+    /// The face beside the label (both sides alike, or nil) and the dialog above the button.
+    private static func colours(around rect: CGRect, in image: CGImage, origin: CGPoint) -> (RGB?, RGB?) {
+        func at(_ p: CGPoint) -> RGB? {
+            pixel(at: CGPoint(x: p.x - origin.x, y: p.y - origin.y), in: image).map { RGB(r: $0.0, g: $0.1, b: $0.2) }
+        }
+        let gap = max(rect.height * 0.5, 3)
+        let left = at(CGPoint(x: rect.minX - gap, y: rect.midY)), right = at(CGPoint(x: rect.maxX + gap, y: rect.midY))
+        let face: RGB? = if let left, let right, abs(left.luma - right.luma) <= 12 { left } else { nil }
+        return (face, at(CGPoint(x: rect.midX, y: rect.minY - 1.6 * rect.height)))
     }
 
     private static func pixel(at p: CGPoint, in image: CGImage) -> (UInt8, UInt8, UInt8)? {

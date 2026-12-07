@@ -163,6 +163,7 @@ struct SessionScreen: View {
             }
             .onChange(of: composeShown) { was, shown in
                 if was, !shown {
+                    session.forgetPasswordEntryTarget()
                     // Closed by the user: don't open it again on every click into text. Closed after
                     // a password: a refused one brings the same field back, so stay ready.
                     if !closedAfterPassword { session.composeDismissed() }
@@ -188,6 +189,7 @@ struct SessionScreen: View {
             .onChange(of: session.composeRequests) { _, _ in
                 // Opened by a click into a field on the Mac, which on a pop-up is usually a
                 // password: start hidden, so nothing shows or is learned.
+                session.forgetPasswordEntryTarget()
                 if !composeShown { composeSecure = true }
                 withAnimation(.snappy) { barCollapsed = false; composeShown = true }
             }
@@ -579,7 +581,7 @@ private struct PopupCard: View {
         .sensoryFeedback(.impact(weight: .light), trigger: popup.buttons.map(\.label))
         .sensoryFeedback(.warning, trigger: session.popupNote) { _, new in
             switch new {
-            case .passwordRefused, .stillOpen: true
+            case .passwordRefused, .stillOpen, .stillBehind: true
             default: false
             }
         }
@@ -658,13 +660,22 @@ private struct PopupCard: View {
     /// not again once the Mac refused it.
     @ViewBuilder private var passwordRow: some View {
         let savedRefused = session.popupNote == .passwordRefused(saved: true)
-        if session.popupNote == .passwordTyped {
+        if session.popupNote == .passwordTyped || session.holdsSavedPassword(popup) {
             // Typed once: a second tap would add it to the field again.
             Label("Typed", systemImage: "checkmark")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .accessibilityLabel("Password typed into the dialog")
+        } else if popup.asksForPassword, !popup.isActive, !popup.titleRect.isNull {
+            // Behind another window, a password would go to that window instead.
+            Button {
+                session.bringPopupToFront()
+            } label: {
+                Label("Bring to front", systemImage: "macwindow.and.cursorarrow").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glass)
+            .accessibilityHint("Clicks the pop-up's title on the Mac, so it's the active window. It doesn't answer it.")
         } else if popup.asksForMacPassword, popup.isActive, coordinator.canTypeSavedPassword, !savedRefused {
             HStack(spacing: 8) {
                 Button {
@@ -678,7 +689,7 @@ private struct PopupCard: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
             }
-        } else if popup.asksForPassword {
+        } else if popup.asksForPassword, popup.isActive {
             Button {
                 session.requestPasswordEntry()
             } label: {
@@ -691,18 +702,30 @@ private struct PopupCard: View {
 
     private var headline: String {
         if session.popupChecking { return "Checking the Mac's screen…" }
+        // Little room hides the detail: the headline carries what to do.
         switch session.popupNote {
-        case .stillOpen: return "Still open after the click"
-        case .passwordRefused: return "Still asking for the password"
-        case .passwordTyped: return "Password typed"
-        case nil: return "Pop-up on the Mac"
+        case .stillOpen(let clicked, let wasDefault):
+            if compact, wasDefault, defaultButton != nil { return "Still open · try Return" }
+            if compact, PopupScout.isCancelLike(clicked) { return "Still open · try Esc" }
+            return "Still open after the click"
+        case .passwordRefused: return compact ? "Not accepted · check Caps Lock" : "Still asking for the password"
+        case .passwordTyped:
+            if compact, let defaultButton { return "Typed · tap \(defaultButton.label)" }
+            return "Password typed"
+        case .inFront(let clicked):
+            if let clicked { return "In front now · tap \(clicked) again" }
+            return "In front now"
+        case .stillBehind: return "Still behind another window"
+        case nil:
+            if popup.asksForPassword, !popup.isActive { return "Pop-up behind another window" }
+            return "Pop-up on the Mac"
         }
     }
 
     private var symbol: String {
         switch session.popupNote {
-        case .stillOpen, .passwordRefused: "exclamationmark.circle"
-        case .passwordTyped: "checkmark.circle"
+        case .stillOpen, .passwordRefused, .stillBehind: "exclamationmark.circle"
+        case .passwordTyped, .inFront: "checkmark.circle"
         case nil: "macwindow"
         }
     }
@@ -725,7 +748,16 @@ private struct PopupCard: View {
             "It may have been wrong or empty, or the Mac is asking a second time. Hidden typing is open; check Caps Lock and the Mac's keyboard layout."
         case .passwordTyped:
             if let defaultButton { "Now tap \(defaultButton.label) to send it." } else { "Now tap the button that continues." }
-        case nil: nil
+        case .inFront(let clicked?):
+            "It was behind another window: the click brought it to the front without answering. Tap \(clicked) again."
+        case .inFront(nil):
+            "It's the Mac's active window now, so a password goes into it."
+        case .stillBehind:
+            "The click didn't bring it forward. Click it on the Mac, or close what's in front of it."
+        case nil:
+            if popup.asksForPassword, !popup.isActive {
+                "A password typed now would go to the window in front of it. Bring it to the front first."
+            } else { nil }
         }
     }
 

@@ -17,6 +17,7 @@ struct ComposeBox: View {
     @FocusState private var focused: Bool
     @State private var hiddenFocused = false
     @State private var token = UUID()
+    @State private var checkingTarget = false
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 6) {
@@ -111,6 +112,25 @@ struct ComposeBox: View {
         }
         let line = lines.first ?? ""
         guard !line.isEmpty || pressReturn else { return }
+        if secure, !line.isEmpty, session.passwordEntryTarget != nil {
+            // Opened for a dialog (or the lock screen): only into that, still there and in front.
+            guard !checkingTarget else { return }
+            checkingTarget = true
+            Task {
+                let problem = await session.passwordEntryProblem()
+                checkingTarget = false
+                if let problem {
+                    session.showToast(problem, symbol: "xmark.circle")
+                    return
+                }
+                type(line, pressReturn: pressReturn)
+            }
+            return
+        }
+        type(line, pressReturn: pressReturn)
+    }
+
+    private func type(_ line: String, pressReturn: Bool) {
         // Not sent (observing): keep the text so it can be sent once controlling.
         guard session.typeRaw(pressReturn ? line + "\n" : line) else { return }
         if secure && pressReturn {

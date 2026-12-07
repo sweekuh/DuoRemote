@@ -675,6 +675,40 @@ struct PopupScoutTests {
         #expect(!PopupScout.isAccent(red: 40, green: 40, blue: 60))
     }
 
+    @Test func aGraphiteDefaultButtonStandsOutFromTheDialog() {
+        func grey(_ v: UInt8) -> RGB { RGB(r: v, g: v, b: v) }
+        func face(_ label: String, x: CGFloat, _ f: UInt8, bg: UInt8) -> PopupButton {
+            var b = button(label, x: x)
+            b.face = grey(f)
+            b.backdrop = grey(bg)
+            return b
+        }
+        // Light mode: the highlighted button is dark grey; the other sits close to the background.
+        let light = PopupScout.withGreyDefault([face("Cancel", x: 400, 255, bg: 236), face("OK", x: 600, 120, bg: 236)])
+        #expect(light.map(\.isDefault) == [false, true])
+        // Dark mode: lighter than the others.
+        let dark = PopupScout.withGreyDefault([face("Cancel", x: 400, 90, bg: 50), face("OK", x: 600, 150, bg: 50)])
+        #expect(dark.map(\.isDefault) == [false, true])
+        // Behind another window, every button looks alike: none is the highlighted one.
+        let inactive = PopupScout.withGreyDefault([face("Cancel", x: 400, 255, bg: 236), face("OK", x: 600, 250, bg: 236)])
+        #expect(inactive.map(\.isDefault) == [false, false])
+        // Colours not known: nothing guessed.
+        #expect(PopupScout.withGreyDefault([button("Cancel", x: 400), button("OK", x: 600)]).map(\.isDefault) == [false, false])
+        // A coloured default is left as it is.
+        let blue = PopupScout.withGreyDefault([face("Cancel", x: 400, 255, bg: 236), button("OK", x: 600, isDefault: true)])
+        #expect(blue.map(\.isDefault) == [false, true])
+    }
+
+    @Test func aTitleReadAgainMayDifferByALetter() {
+        let title = "Safari wants to make changes."
+        #expect(PopupScout.titleMatches(title, in: ["Safari wants to make changes."]))
+        #expect(PopupScout.titleMatches(title, in: ["Safarl wants to make changes"]))
+        #expect(PopupScout.titleMatches(title, in: ["something else", "safari wants to make chanqes"]))
+        #expect(!PopupScout.titleMatches(title, in: ["Terminal wants to access your contacts."]))
+        #expect(PopupScout.titleMatches("", in: []))
+        #expect(PopupScout.editDistance("kitten", "sitting") == 3)
+    }
+
     @Test func updatesAreTrackedByArea() {
         let u = UpdateTracker()
         u.reset(size: screen)
@@ -889,6 +923,42 @@ struct PopupSessionTests {
         paint(DemoFramebuffer.dialogButtons.allow, in: s, red: 0.86, green: 0.86, blue: 0.86)
         let fresh = await s.rereadPopup(popup)
         #expect(fresh?.isActive != true)
+    }
+
+    @Test func hidingTheCardForgetsATapStillBeingChecked() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        let allow = try #require(s.popup?.buttons.last)
+        paint(CGRect(x: allow.faceRect.minX + 2, y: allow.faceRect.minY + 2, width: 4, height: 4), in: s)
+        let pointer = s.pointer
+        #expect(!s.answer(allow))
+        s.dismissPopup()
+        #expect(!s.popupChecking)
+        s.unhidePopup()
+        await s.lookForPopup(now: ProcessInfo.processInfo.systemUptime)
+        // Shown again, but nothing is clicked without a new tap.
+        #expect(s.popup != nil)
+        #expect(s.pointer == pointer)
+    }
+
+    @Test func hiddenTypingGoesOnlyToTheDialogItWasOpenedFor() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        let popup = try #require(s.popup)
+        s.requestPasswordEntry()
+        #expect(s.passwordEntryTarget == .dialog(popup))
+        #expect(await s.passwordEntryProblem() == nil)
+        s.dismissPopup()
+        #expect(await s.passwordEntryProblem()?.hasPrefix("The pop-up is hidden") == true)
+        s.unhidePopup()
+        // Gone from the Mac: nothing goes to whatever is in front now.
+        paint(popup.region, in: s, red: 0.3, green: 0.6, blue: 0.7)
+        s.updates.record(popup.region, at: ProcessInfo.processInfo.systemUptime)
+        await s.lookForPopup(now: ProcessInfo.processInfo.systemUptime + 1.5)
+        #expect(s.popup == nil)
+        #expect(await s.passwordEntryProblem() == "The pop-up closed. Nothing was typed.")
+        s.forgetPasswordEntryTarget()
+        #expect(await s.passwordEntryProblem() == nil)
     }
 
     @Test func aDismissedDialogStaysDismissed() async {
