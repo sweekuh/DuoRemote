@@ -117,21 +117,15 @@ struct HostsListView: View {
 
 /// The hero glow: a mesh gradient in the current sky colours that drifts slowly (still when
 /// effects are off, Reduce Motion is on or Low Power Mode is on).
+/// The time of day's colours, fading down behind the top of the list. Still.
 private struct HomeBackground: View {
-    @Environment(\.scenePhase) private var scenePhase
-
     var body: some View {
-        let theme = SkyTheme.shared
-        let rim = theme.rim
-        let motion = theme.motion
+        let rim = SkyTheme.shared.rim
         ZStack(alignment: .top) {
             Color(.systemGroupedBackground)
-            TimelineView(.animation(minimumInterval: 1.0 / 8, paused: !motion || scenePhase != .active)) { ctx in
-                let t = motion ? ctx.date.timeIntervalSinceReferenceDate : 0
-                MeshGradient(width: 3, height: 3, points: Self.points(t), colors: Self.colors(rim))
-                    .frame(height: 520)
-                    .mask(LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom))
-            }
+            MeshGradient(width: 3, height: 3, points: Self.points, colors: Self.colors(rim))
+                .frame(height: 520)
+                .mask(LinearGradient(colors: [.black, .black, .clear], startPoint: .top, endPoint: .bottom))
         }
         .ignoresSafeArea()
     }
@@ -143,14 +137,11 @@ private struct HomeBackground: View {
                 rim[2].opacity(0), rim[0].opacity(0), rim[1].opacity(0)]
     }
 
-    private static func points(_ t: Double) -> [SIMD2<Float>] {
-        func d(_ i: Double, _ amp: Double = 0.07) -> Float { Float(amp * sin(t * 0.18 + i * 1.7)) }
-        return [
-            [0, 0], [0.5 + d(1), 0], [1, 0],
-            [0, 0.5 + d(2)], [0.5 + d(3), 0.5 + d(4)], [1, 0.5 + d(5)],
-            [0, 1], [0.5 + d(6), 1], [1, 1]
-        ]
-    }
+    private static let points: [SIMD2<Float>] = [
+        [0, 0], [0.5, 0], [1, 0],
+        [0, 0.5], [0.5, 0.5], [1, 0.5],
+        [0, 1], [0.5, 1], [1, 1]
+    ]
 }
 
 private struct HeroHeader: View {

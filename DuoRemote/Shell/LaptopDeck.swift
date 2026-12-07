@@ -26,7 +26,6 @@ struct LaptopDeck: View {
         .padding(.bottom, max(bottomInset, 12))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { DeckBackground() }
-        .foldLightSweep()
         .environment(\.colorScheme, .dark)
         .animation(.spring(duration: 0.35, bounce: 0.2), value: mode)
         .onChange(of: mode, initial: true) { _, m in
@@ -441,7 +440,6 @@ private struct SkyGlyph: View {
             Image(systemName: t.isNight ? "moon.fill" : "sun.max.fill")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(effectsEnabled ? t.rim[0] : Color.white.opacity(0.35))
-                .shadow(color: t.rim[0].opacity(effectsEnabled ? 0.8 : 0), radius: 4)
                 .frame(width: 44, height: 44)
                 .contentShape(.rect)
         }

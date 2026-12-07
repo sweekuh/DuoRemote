@@ -25,7 +25,7 @@ struct SettingsView: View {
                     Toggle(isOn: $effectsEnabled) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Effects")
-                            Text("Animations, sparkles and screen effects").font(.caption).foregroundStyle(.secondary)
+                            Text("Coloured trackpad rim, night stars, click rings and the paste streak").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Toggle(isOn: $skyTheme) {

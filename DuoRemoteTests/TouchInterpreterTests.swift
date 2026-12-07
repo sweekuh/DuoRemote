@@ -1,3 +1,4 @@
+import Metal
 import Foundation
 import Testing
 import CoreGraphics
@@ -1183,5 +1184,15 @@ struct ShortcutTests {
         let s = VNCSession.demo()
         s.observe()
         #expect(s.dictation.state == .off)
+    }
+}
+
+/// The Mac screen's shader is compiled when the app runs: a mistake in it would show only as a
+/// blank screen, so it's compiled here.
+@MainActor
+struct RendererTests {
+    @Test func theScreenShaderCompiles() throws {
+        try #require(MTLCreateSystemDefaultDevice() != nil, "no Metal device")
+        #expect(FramebufferRenderer() != nil)
     }
 }

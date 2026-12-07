@@ -45,7 +45,7 @@ final class FramebufferRenderer {
 
     /// Compiled at runtime (tiny), so the build needs no Metal toolchain.
     /// One full-window pass: the fragment shader maps each view point into the framebuffer, which
-    /// lets effects (ripples, the loupe, the connect "materialise", frost) bend space anywhere.
+    /// lets the loupe magnify anywhere and click rings and frost draw over the picture.
     private static let shaderSource = """
 #include <metal_stdlib>
 using namespace metal;
@@ -92,26 +92,15 @@ fragment float4 framebufferFragment(VOut in [[stage_in]],
     float2 p = in.p;
     float glow = 0.0;
 
-    // Click ripples: a ring that pushes the image outward as it travels.
+    // Click rings: a faint ring where a click landed, over the picture (which isn't bent).
     for (int i = 0; i < int(fx.rippleCount); i++) {
         float4 r = fx.ripples[i];
-        float2 d = p - r.xy;
-        float dist = length(d);
+        float dist = length(p - r.xy);
         float radius = r.z * 170.0;
         float band = exp(-pow((dist - radius) / 7.0, 2.0));
         float fade = exp(-r.z * 5.0) * r.w;
-        if (dist > 0.001) p -= (d / dist) * band * fade * 7.0 * fx.motion;   // mostly a lens-like distortion
         glow += band * fade * 0.02;
     }
-
-    // Connect "materialise": a liquid wobble that settles as the screen resolves.
-    float a = 1.0 - fx.materialise;
-    a = a * a * fx.motion;
-    p.x += sin(p.y * 0.045 + fx.time * 9.0) * 14.0 * a;
-    p.y += cos(p.x * 0.040 + fx.time * 7.0) * 10.0 * a;
-
-    // Frost shimmer (heat haze) while reconnecting.
-    p += float2(sin(p.y * 0.08 + fx.time * 3.0), cos(p.x * 0.07 + fx.time * 2.5)) * 1.5 * fx.frost * fx.motion;
 
     // Precision loupe: a lens drawn at loupeCenter showing loupeSource magnified.
     float loupeRim = 0.0, loupeShadow = 0.0;
@@ -128,23 +117,17 @@ fragment float4 framebufferFragment(VOut in [[stage_in]],
         }
     }
 
-    // Sample — split into RGB (chromatic fringing) while materialising.
-    float ca = 5.0 * a;
-    bool inR, inG, inB;
-    float cr = tap(tex, s, p + float2(ca, 0), fx, inR).r;
-    float cg = tap(tex, s, p, fx, inG).g;
-    float cb = tap(tex, s, p - float2(ca, 0), fx, inB).b;
-    float3 c = inG ? float3(cr, cg, cb) : bg;
+    bool inG;
+    float3 c = tap(tex, s, p, fx, inG);
+    if (!inG) c = bg;
 
-    // Frost: soft, desaturated and cool, with a faint sparkle.
+    // Frost while reconnecting: soft, desaturated and cool, so the picture reads as out of date.
     if (fx.frost > 0.001 && inG) {
         bool i1;
         float3 blur = (tap(tex, s, p + float2(3, 0), fx, i1) + tap(tex, s, p - float2(3, 0), fx, i1)
                      + tap(tex, s, p + float2(0, 3), fx, i1) + tap(tex, s, p - float2(0, 3), fx, i1)) * 0.25;
         float lum = dot(blur, float3(0.299, 0.587, 0.114));
         float3 frosted = mix(float3(lum), float3(0.78, 0.85, 0.97) * lum + 0.07, 0.55);
-        float n = fract(sin(dot(floor(in.p * 0.5), float2(12.9898, 78.233))) * 43758.5453);
-        frosted += step(0.997, n) * 0.35 * (0.5 + 0.5 * sin(fx.time * 4.0 + n * 40.0));
         c = mix(c, frosted, fx.frost * 0.85);
     }
 
