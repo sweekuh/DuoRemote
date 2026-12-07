@@ -185,12 +185,30 @@ final class SessionCoordinator {
             if active === session { session.showToast("Not typed", symbol: "xmark.circle") }
             return false
         }
-        // The lock card can't see the screen behind a screen saver or a sleeping display: the
-        // password goes only into the lock screen's own field, read just now.
-        if case .lockScreen = target {
-            guard await session.lockFieldShowing() == true, canTypeSavedPassword, active === session,
-                  activeHost?.id == host.id, stillShowing(target, in: session) else {
+        // Read the Mac's screen once more, just before typing: the answer is moments old.
+        switch target {
+        case .lockScreen:
+            // Only into the lock screen's own field, not behind a screen saver or a sleeping
+            // display. It may take a moment to wake after Shift.
+            var field = await session.lockFieldShowing()
+            for pause in [500, 700] where field != true {
+                try? await Task.sleep(for: .milliseconds(pause))
+                field = await session.lockFieldShowing()
+            }
+            guard field == true, canTypeSavedPassword, active === session, activeHost?.id == host.id,
+                  stillShowing(target, in: session) else {
                 if active === session { session.showToast("Not typed: the Mac's password field isn't showing", symbol: "xmark.circle") }
+                return false
+            }
+        case .dialog(let popup):
+            // The same dialog, still the Mac's active window (so the password goes into it, not
+            // the window behind), still in macOS's words for its own password.
+            guard let fresh = await session.rereadPopup(popup), fresh.asksForMacPassword, fresh.isActive,
+                  canTypeSavedPassword, active === session, activeHost?.id == host.id, stillShowing(target, in: session) else {
+                if active === session {
+                    session.showToast("Not typed: the pop-up changed, or isn\u{2019}t the Mac\u{2019}s active window. Click it on the Mac, then try again.",
+                                      symbol: "xmark.circle")
+                }
                 return false
             }
         }
@@ -205,8 +223,9 @@ final class SessionCoordinator {
 
     private func stillShowing(_ target: PasswordTarget, in session: VNCSession) -> Bool {
         switch target {
-        // Its words as read now, not when the card first offered it.
-        case .dialog(let popup): session.popup?.asksForMacPassword == true && session.popupStillShown(popup)
+        // As the card shows it now, not when it was first offered.
+        case .dialog(let popup):
+            session.popup.map { $0.isSame(as: popup) && $0.asksForMacPassword && $0.isActive } ?? false
         case .lockScreen: session.macLocked
         }
     }

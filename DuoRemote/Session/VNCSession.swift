@@ -132,6 +132,12 @@ final class VNCSession {
     @ObservationIgnored let updates = UpdateTracker()
     @ObservationIgnored private var popupReadAt: TimeInterval = 0
     @ObservationIgnored private var dismissedPicture: UIImage?
+    @ObservationIgnored private var dismissedNote: PopupNote?
+    /// Reads in a row that found the dialog's pixels changing (a see-through dialog over a
+    /// video): after a few, it's taken as read.
+    @ObservationIgnored private var unsettledReads = 0
+    /// The last scroll sent: the screen moving under it is the user's own doing.
+    @ObservationIgnored private var lastScrollAt: TimeInterval = -.infinity
     /// A read is under way: another waits rather than reading the same pixels twice.
     @ObservationIgnored private var reading = false
     @ObservationIgnored private var pendingScan = CGRect.null
@@ -144,10 +150,13 @@ final class VNCSession {
     @ObservationIgnored private var pendingAnswer: (label: String, at: CGPoint, t: TimeInterval)?
     @ObservationIgnored private var lockedHereAt: TimeInterval?
     @ObservationIgnored private var unlockCheck: Task<Void, Never>?
+    @ObservationIgnored private var lockCheck: Task<Void, Never>?
     /// How long after Return the lock screen is looked at again (shorter in tests).
     @ObservationIgnored var unlockCheckDelay: Duration = .seconds(2)
     /// The demo's pretend lock screen: on from Lock until a typed password is sent.
     @ObservationIgnored private var demoLocked = false
+    /// The demo's lock screen refuses every password (for tests).
+    @ObservationIgnored var demoRefusesPasswords = false
     /// The last password that went in was the saved one.
     @ObservationIgnored private var sentPasswordWasSaved = false
     @ObservationIgnored private var passwordSentAt: TimeInterval?
@@ -445,6 +454,7 @@ final class VNCSession {
         guard steps > 0 else { return }
         guard canSendInput else { noteBlockedInput(); return }
         flushPointer()
+        lastScrollAt = ProcessInfo.processInfo.systemUptime
         let (x, y) = wirePointer
         connection?.mouseWheel(wheel, x: x, y: y, steps: steps)
     }
@@ -476,12 +486,33 @@ final class VNCSession {
     /// Starts or stops typing on the Mac as you speak. Starting it takes control.
     func toggleDictation() {
         if dictation.isOn { dictation.stop(); return }
-        guard lockCardClosed, !macLocked, popup == nil, dismissedPopup == nil else { startDictation(); return }
-        // The lock card was hidden: look whether the Mac is still locked first.
+        guard popup == nil, !macLocked, lockCardClosed || dismissedPopup != nil else { startDictation(); return }
+        // A card was hidden: look whether what it was for is still there first.
         Task {
-            if await lockFieldShowing() == false { lockCardClosed = false }
+            await recheckHiddenCards()
             startDictation()
         }
+    }
+
+    /// A hidden pop-up or lock card may have gone since: look again before refusing to type.
+    private func recheckHiddenCards() async {
+        if let hidden = dismissedPopup, popup == nil {
+            await waitForRead()
+            pendingScan = pendingScan.union(hidden.region)
+            await lookForPopup(now: ProcessInfo.processInfo.systemUptime, force: true)
+        }
+        if lockCardClosed, !macLocked, await lockFieldShowing() == false { lockCardClosed = false }
+    }
+
+    /// Waits up to 3 s for a read under way. False if it's still going.
+    @discardableResult
+    private func waitForRead() async -> Bool {
+        var waited = 0
+        while reading, waited < 60 {
+            try? await Task.sleep(for: .milliseconds(50))
+            waited += 1
+        }
+        return !reading
     }
 
     private func startDictation() {
@@ -510,24 +541,18 @@ final class VNCSession {
         return nil
     }
 
-    /// Looks where the screen just changed, now rather than at the next regular look, so a
-    /// dialog that appeared since then is found before more is typed.
+    /// Looks where the screen just changed (still changing included: a dialog sliding in),
+    /// now rather than at the next regular look, so a dialog that appeared since then is found
+    /// before more is typed. False if it's in the way, or the look couldn't be made.
     func screenClearForTyping() async -> Bool {
-        var waited = 0
-        while reading, waited < 40 {
-            try? await Task.sleep(for: .milliseconds(50))
-            waited += 1
-        }
+        guard await waitForRead() else { return false }
         let now = ProcessInfo.processInfo.systemUptime
-        for area in updates.settledAreas(at: now, quiet: 0.15) {
+        for area in updates.settledAreas(at: now, quiet: 0.15, busyToo: true) {
             pendingScan = pendingScan.union(area)
             pendingRecent = pendingRecent.union(area)
         }
-        if !pendingScan.isNull, !reading {
-            lastScan = -.infinity
-            await lookForPopup(now: now)
-        }
-        return typingBlockedReason == nil
+        let looked = await lookForPopup(now: now, force: true)
+        return looked && typingBlockedReason == nil
     }
 
     /// Releases a held button and drops an unsent pointer move.
@@ -679,12 +704,15 @@ final class VNCSession {
     /// buttons redrew. At most about once a second (the whole screen at most every 3 s, never in
     /// Low Power Mode or when the phone is hot), on-device, never while the screen is churning
     /// (a video never settles).
-    func lookForPopup(now: TimeInterval) async {
+    /// - Parameter force: read now, whatever the pauses between reads (for dictation's look).
+    /// - Returns: everything waiting to be read was read (or there was nothing).
+    @discardableResult
+    func lookForPopup(now: TimeInterval, force: Bool = false) async -> Bool {
         guard popupHelperEnabled else {
             if popup != nil || dismissedPopup != nil || macLocked || lockCardClosed { forgetPopup() }
-            return
+            return true
         }
-        guard !reading, status == .connected, gate.hasFreshFrame, let box = surface else { return }
+        guard !reading, status == .connected, gate.hasFreshFrame, let box = surface else { return pendingScan.isNull }
         for area in updates.settledAreas(at: now) {
             pendingScan = pendingScan.union(area)
             pendingRecent = pendingRecent.union(area)
@@ -693,24 +721,31 @@ final class VNCSession {
             // Something drew near its buttons. If they look exactly as read (a caret blinking
             // beside them isn't a change), nothing to do; otherwise read the dialog again.
             if updates.changed(popup.buttonsRect.insetBy(dx: -8, dy: -8), since: popupReadAt) {
-                if buttonsUnchanged(popup, in: box) { popupReadAt = now } else { pendingScan = pendingScan.union(popup.region) }
+                if buttonsUnchanged(popup, in: box) || unsettledReads >= 3 {
+                    popupReadAt = now
+                } else {
+                    pendingScan = pendingScan.union(popup.region)
+                }
             }
             // Read the dialog whole, or a part of it would look like it went away.
             if pendingScan.intersects(popup.region) { pendingScan = pendingScan.union(popup.region) }
         }
-        guard !pendingScan.isNull, now - lastScan >= 1 else { return }
+        guard !pendingScan.isNull else { return true }
+        guard force || now - lastScan >= 1 else { return false }
         let screen = CGRect(origin: .zero, size: box.size)
         let big = pendingScan.width * pendingScan.height > 0.5 * screen.width * screen.height
         if big {
             let info = ProcessInfo.processInfo
-            if info.isLowPowerModeEnabled || info.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
+            // The user's own scrolling moves the whole screen: not worth a whole-screen read.
+            let scrolled = !force && now - lastScrollAt < 1.2
+            if scrolled || info.isLowPowerModeEnabled || info.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
                 pendingScan = .null
                 pendingRecent = .null
                 popupChecking = false
                 pendingAnswer = nil
-                return
+                return scrolled
             }
-            guard now - lastWholeScan >= 3 else { return }
+            guard force || now - lastWholeScan >= 3 else { return false }
             lastWholeScan = now
         }
         let area = big ? screen : pendingScan.insetBy(dx: -64, dy: -64).intersection(screen).integral
@@ -731,18 +766,24 @@ final class VNCSession {
         // read may show the dialog from before the click).
         guard surface?.surface === box.surface, status == .connected, clicks == answers else {
             popupChecking = false
-            return
+            return false
         }
         if let locked = result?.locked { noteLockScreen(locked, now: now) }
         let found = result?.popup
-        // It changed while it was read: read it again.
+        // It changed while it was read: read it again, a few times. A see-through dialog over a
+        // video never holds still; after that its words are enough.
         if let found, !buttonsUnchanged(found, in: box) {
-            pendingScan = pendingScan.union(found.region)
-            return
+            unsettledReads += 1
+            if unsettledReads < 3 {
+                pendingScan = pendingScan.union(found.region)
+                return false
+            }
+        } else {
+            unsettledReads = 0
         }
         popupChecking = false
         if let found {
-            if let dismissed = dismissedPopup, found.isSame(as: dismissed) { return }
+            if let dismissed = dismissedPopup, found.isSame(as: dismissed) { return true }
             dismissedPopup = nil
             dismissedPicture = nil
             if dictation.isOn {
@@ -777,6 +818,7 @@ final class VNCSession {
             }
         }
         if let wanted = pendingAnswer, now - wanted.t >= 4 { pendingAnswer = nil }
+        return true
     }
 
     private func note(for found: Popup, now: TimeInterval) -> PopupNote? {
@@ -784,8 +826,12 @@ final class VNCSession {
         let clicked = lastAnswer.map { now - $0.t < 6 && found.isSame(as: $0.popup) } ?? false
         if found.asksForPassword, let sent = passwordSentAt, now - sent < 8, shown || clicked {
             passwordSentAt = nil
-            lastAnswer = nil
-            return .passwordRefused(saved: sentPasswordWasSaved)
+            // A refused password shakes the dialog and empties its field; a dialog that ignored
+            // the click (or Return) doesn't redraw at all, and is just still open.
+            if updates.changed(found.buttonsRect.insetBy(dx: -8, dy: -8), since: sent) {
+                lastAnswer = nil
+                return .passwordRefused(saved: sentPasswordWasSaved)
+            }
         }
         if clicked, let last = lastAnswer {
             lastAnswer = nil
@@ -826,14 +872,14 @@ final class VNCSession {
             lastScan = -.infinity
             return false
         }
-        // Any button but a cancel one sends the password (Allow and Always Allow both do): if
-        // the dialog stays, it was refused.
-        if !PopupScout.isCancelLike(button.label), popup.asksForPassword || popupNote == .passwordTyped { notePasswordSent() }
         click(button, in: popup)
         return true
     }
 
     private func click(_ button: PopupButton, in popup: Popup) {
+        // Any button but a cancel one sends the password (Allow and Always Allow both do): if
+        // the dialog stays, it may have been refused.
+        if !PopupScout.isCancelLike(button.label), popup.asksForPassword || popupNote == .passwordTyped { notePasswordSent() }
         movePointer(to: button.center)
         rawClick()
         didAnswer(popup, clicked: button.label, wasDefault: button.isDefault)
@@ -899,6 +945,7 @@ final class VNCSession {
     func dismissPopup() {
         dismissedPopup = popup
         dismissedPicture = popupPicture
+        dismissedNote = popupNote
         popup = nil
         popupPicture = nil
         popupNote = nil
@@ -910,7 +957,9 @@ final class VNCSession {
         dismissedPopup = nil
         popup = hidden
         popupPicture = dismissedPicture
+        popupNote = dismissedNote
         dismissedPicture = nil
+        dismissedNote = nil
         pendingScan = pendingScan.union(hidden.region)
         lastScan = -.infinity
     }
@@ -951,18 +1000,26 @@ final class VNCSession {
         }
     }
 
-    /// The offered dialog is still on the Mac and looks exactly as read: its buttons (if it
-    /// lost focus, its highlighted button turns grey) and its title. If not, it's read again.
-    func popupStillShown(_ expected: Popup) -> Bool {
-        guard let popup, popup.isSame(as: expected), let box = surface else { return false }
-        let titleUnchanged = popup.titleSignature == 0 || Self.signature(of: popup.titleRect, in: box) == popup.titleSignature
-        guard buttonsUnchanged(popup, in: box), titleUnchanged else {
-            popupChecking = true
-            pendingScan = pendingScan.union(popup.region)
-            lastScan = -.infinity
-            return false
-        }
-        return true
+    /// Reads the offered dialog again now: the same dialog (its buttons in place, its title's
+    /// words still there) as read then, or nil. For typing a password into it: the answer is
+    /// moments old. What it asks for is as first read; whether it's the active window is now.
+    func rereadPopup(_ expected: Popup) async -> Popup? {
+        guard let current = popup, current.isSame(as: expected), await waitForRead(), popup == current,
+              status == .connected, let box = surface else { return nil }
+        let screen = CGRect(origin: .zero, size: box.size)
+        let area = current.region.insetBy(dx: -64, dy: -64).intersection(screen).integral
+        reading = true
+        let result = await Task.detached(priority: .userInitiated) { () -> PopupReader.Result? in
+            guard let image = Self.image(of: box, in: area) else { return nil }
+            return PopupReader.read(image, origin: area.origin, screen: box.size, recent: current.buttonsRect)
+        }.value
+        reading = false
+        let title = PopupScout.wordsKey(current.titleText)
+        guard surface?.surface === box.surface, status == .connected, popup?.isSame(as: current) == true,
+              let result, let found = result.popup, found.isSame(as: current),
+              title.isEmpty || result.lines.contains(where: { PopupScout.wordsKey($0) == title }) else { return nil }
+        return Popup(buttons: found.buttons, region: current.region, asksForPassword: current.asksForPassword,
+                     asksForMacPassword: current.asksForMacPassword, titleText: current.titleText)
     }
 
     // MARK: Lock screen
@@ -992,26 +1049,26 @@ final class VNCSession {
     private func endLock() {
         unlockCheck?.cancel()
         unlockCheck = nil
+        lockCheck?.cancel()
+        lockCheck = nil
         lockedHereAt = nil
         lockCardClosed = false
         macLocked = false
         lockNote = nil
     }
 
-    /// Hides the lock card. Until the Mac is seen unlocked, shortcuts and dictation don't type.
+    /// Hides the lock card, keeping where unlocking had got to (a check under way carries on).
+    /// Until the Mac is seen unlocked, shortcuts and dictation don't type.
     func closeLockCard() {
-        unlockCheck?.cancel()
         lockCardClosed = true
         macLocked = false
-        lockNote = nil
     }
 
-    /// Brings the hidden lock card back.
+    /// Brings the hidden lock card back as it was.
     func showLockCard() {
         guard lockCardClosed else { return }
         lockCardClosed = false
         macLocked = true
-        lockNote = nil
     }
 
     /// A sleeping display swallows the first key: Shift wakes it without typing anything.
@@ -1032,7 +1089,8 @@ final class VNCSession {
     private func startUnlockCheck(saved: Bool) {
         lockNote = .unlocking
         lockedHereAt = nil
-        if isDemo, saved { demoLocked = false }
+        let sentAt = ProcessInfo.processInfo.systemUptime
+        if isDemo, !demoRefusesPasswords { demoLocked = false }
         unlockCheck?.cancel()
         unlockCheck = Task { [weak self] in
             guard let delay = self?.unlockCheckDelay else { return }
@@ -1046,28 +1104,47 @@ final class VNCSession {
                 showing = await lockFieldShowing()
             }
             guard !Task.isCancelled, lockNote == .unlocking else { return }
-            switch showing {
-            case true?: lockNote = .refused(saved: saved)
-            case false?:
+            // Unlocking replaces the whole screen (the menu bar comes back); a refusal only
+            // shakes the field.
+            if showing != true, showing == false || screenReplaced(since: sentAt) {
                 endLock()
                 showToast("Unlocked", symbol: "lock.open.fill")
-            case nil: lockNote = nil   // no screen to read: the card offers the password again
+            } else if showing == true {
+                lockNote = .refused(saved: saved)
+            } else {
+                // Can't tell (a dark screen): the card offers the password again, and the next
+                // whole-screen look settles it.
+                lockNote = nil
+                pendingScan = CGRect(origin: .zero, size: surface?.size ?? .zero)
+                lastWholeScan = -.infinity
             }
         }
     }
 
-    /// Reads the lower middle of the Mac's screen for the lock screen's password field ("Enter
-    /// Password"). A small read, so it runs in Low Power Mode too. nil: nothing to read.
+    /// Most of the screen redrew since `t`: the top-left (where the menu bar is), the middle
+    /// and the bottom-left all changed, as when the Mac locks or unlocks.
+    private func screenReplaced(since t: TimeInterval) -> Bool {
+        guard let size = surface?.size else { return false }
+        let w = size.width, h = size.height
+        let spots = [CGRect(x: 0, y: 0, width: w * 0.4, height: max(h * 0.03, 24)),
+                     CGRect(x: w * 0.45, y: h * 0.45, width: w * 0.1, height: h * 0.1),
+                     CGRect(x: 0, y: h * 0.85, width: w * 0.15, height: h * 0.15)]
+        return spots.filter { updates.changed($0, since: t) }.count >= 2
+    }
+
+    /// Reads the lower half of the Mac's screen for the lock screen's password field ("Enter
+    /// Password"), on any display. A single read, so it runs in Low Power Mode too. nil: can't
+    /// tell (nothing to read, or no text at all: a dark screen).
     func lockFieldShowing() async -> Bool? {
         if isDemo { return demoLocked }
         guard status == .connected, let box = surface else { return nil }
         let size = box.size
-        let band = CGRect(x: size.width * 0.25, y: size.height * 0.5, width: size.width * 0.5, height: size.height * 0.45).integral
+        let band = CGRect(x: 0, y: size.height * 0.45, width: size.width, height: size.height * 0.5).integral
         let lines = await Task.detached(priority: .userInitiated) { () -> [PopupScout.Line]? in
             guard let image = Self.image(of: box, in: band) else { return nil }
             return PopupReader.lines(in: image, origin: band.origin)
         }.value
-        guard surface?.surface === box.surface, status == .connected, let lines else { return nil }
+        guard surface?.surface === box.surface, status == .connected, let lines, !lines.isEmpty else { return nil }
         return PopupScout.showsPasswordField(lines: lines, screen: size)
     }
 
@@ -1109,11 +1186,24 @@ final class VNCSession {
     func lockMac() -> Bool {
         guard chord([.control, .command], VNCKeyCode(0x71)) else { return false }   // q
         unlockCheck?.cancel()
-        lockedHereAt = ProcessInfo.processInfo.systemUptime
+        let sent = ProcessInfo.processInfo.systemUptime
+        lockedHereAt = sent
         lockCardClosed = false
         macLocked = true
         lockNote = nil
-        if isDemo { demoLocked = true }
+        if isDemo {
+            demoLocked = true
+            return true
+        }
+        // Locking replaces the whole screen. If nothing much changed, it didn't lock (the
+        // shortcut was taken by an app, or isn't allowed): say so rather than block typing.
+        lockCheck?.cancel()
+        lockCheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard let self, !Task.isCancelled, macLocked, lockNote == nil, !screenReplaced(since: sent) else { return }
+            endLock()
+            showToast("The Mac didn't lock", symbol: "lock.slash")
+        }
         return true
     }
 
@@ -1124,47 +1214,47 @@ final class VNCSession {
     func openApp(named name: String) async -> Bool {
         let name = SpotlightText.query(name)
         guard !name.isEmpty else { return false }
-        // The lock card was hidden: look whether the Mac is still locked.
-        if lockCardClosed, !macLocked, popup == nil, dismissedPopup == nil, await lockFieldShowing() == false {
-            lockCardClosed = false
-        }
+        // A card was hidden: look whether what it was for is still there.
+        if popup == nil, !macLocked, lockCardClosed || dismissedPopup != nil { await recheckHiddenCards() }
         // Typed blind, the name and Return would go into the dialog or the lock screen.
         if let reason = typingBlockedReason {
             showToast(reason, symbol: "exclamationmark.circle")
             return false
         }
-        let sent = ProcessInfo.processInfo.systemUptime
+        if isDemo {
+            guard chord([.command], .space), typeRaw(name) else { return false }
+            return true
+        }
+        // Spotlight's area is read before ⌘Space, after it, and after typing: nothing is typed
+        // unless Spotlight was seen to open, and Return is pressed only once its field shows
+        // the name.
+        let before = await spotlightLines()
         guard chord([.command], .space) else { return false }
         try? await Task.sleep(for: .milliseconds(450))
-        // Spotlight draws near the top centre. Nothing changed there: it didn't open, so stop.
-        if !isDemo, let size = surface?.size {
-            let spot = CGRect(x: size.width * 0.2, y: size.height * 0.06, width: size.width * 0.6, height: size.height * 0.42)
-            if !updates.changed(spot, since: sent) {
-                try? await Task.sleep(for: .milliseconds(350))
-                guard updates.changed(spot, since: sent) else {
-                    showToast("Spotlight didn't open", symbol: "magnifyingglass")
-                    return false
-                }
-            }
+        var opened = await spotlightLines()
+        if let b = before, let o = opened, !SpotlightText.appeared(in: o, before: b) {
+            try? await Task.sleep(for: .milliseconds(350))
+            opened = await spotlightLines()
+        }
+        guard let before, let opened, SpotlightText.appeared(in: opened, before: before) else {
+            showToast("Spotlight didn't open, so nothing was typed", symbol: "magnifyingglass")
+            return false
         }
         guard canSendInput, typingBlockedReason == nil, typeRaw(name) else { return false }
         try? await Task.sleep(for: .milliseconds(900))
         guard canSendInput, typingBlockedReason == nil else { return false }
-        if !isDemo {
-            // Return goes only to Spotlight showing what was typed: anywhere else it could send
-            // a message or confirm something.
-            guard await spotlightShows(name) == true, canSendInput, typingBlockedReason == nil else {
-                showToast("Spotlight didn't open. Check the Mac: \u{201C}\(name)\u{201D} may have been typed where the cursor was.",
-                          symbol: "magnifyingglass")
-                return false
-            }
-            rawTap(.return)
+        guard let typed = await spotlightLines(), SpotlightText.showsNew(name, in: typed, before: opened),
+              canSendInput, typingBlockedReason == nil else {
+            showToast("Couldn\u{2019}t see \u{201C}\(name)\u{201D} in Spotlight, so Return wasn\u{2019}t pressed. Check the Mac, then use Return on the key bar.",
+                      symbol: "magnifyingglass")
+            return false
         }
+        rawTap(.return)
         return true
     }
 
-    /// Reads the top middle of the screen, where Spotlight's field is, for `name`.
-    private func spotlightShows(_ name: String) async -> Bool? {
+    /// The lines of text in the top middle of the screen, where Spotlight's field is.
+    private func spotlightLines() async -> [String]? {
         guard status == .connected, let box = surface else { return nil }
         let size = box.size
         let band = CGRect(x: size.width * 0.2, y: size.height * 0.04, width: size.width * 0.6, height: size.height * 0.44).integral
@@ -1173,7 +1263,7 @@ final class VNCSession {
             return PopupReader.lines(in: image, origin: band.origin)
         }.value
         guard surface?.surface === box.surface, let lines else { return nil }
-        return SpotlightText.shows(name, in: lines.map(\.text))
+        return lines.map(\.text)
     }
 
     private func forgetPopup() {
@@ -1185,6 +1275,8 @@ final class VNCSession {
         popupChecking = false
         dismissedPopup = nil
         dismissedPicture = nil
+        dismissedNote = nil
+        unsettledReads = 0
         pendingScan = .null
         pendingRecent = .null
         pendingAnswer = nil

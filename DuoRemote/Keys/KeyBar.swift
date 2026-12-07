@@ -36,7 +36,7 @@ struct KeyBar<Accessory: View>: View {
                             controls.padding(.horizontal, 8)
                         }
                         .scrollIndicators(.hidden)
-                        .defaultScrollAnchor(.trailing)
+                        .defaultScrollAnchor(.leading)   // the keyboard and mic keys stay in view
                         .fixedSize(horizontal: false, vertical: true)
                     }
                 }

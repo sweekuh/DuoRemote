@@ -29,10 +29,13 @@ nonisolated struct Popup: Equatable, Sendable {
     /// macOS uses for those: the saved Mac password may be typed into it. Not an Apple Account,
     /// server, website, disk or password-manager prompt.
     var asksForMacPassword = false
-    /// The dialog's top line of text (its title, usually), and a hash of its pixels: a
-    /// different dialog with the same buttons in the same place doesn't pass for this one.
-    var titleRect = CGRect.null
-    var titleSignature: UInt64 = 0
+    /// The dialog's top line of text (its title, usually): a different dialog with the same
+    /// buttons in the same place doesn't pass for this one.
+    var titleText = ""
+
+    /// Its highlighted button is filled with the accent colour, as it is only while the dialog
+    /// is the Mac's active window: typing goes into it, not into the window behind.
+    var isActive: Bool { buttons.contains(where: \.isDefault) }
 
     var buttonsRect: CGRect { buttons.reduce(CGRect.null) { $0.union($1.rect) } }
 
@@ -167,10 +170,16 @@ nonisolated enum PopupScout {
         let mentionsPassword = text.contains { $0.text.range(of: "password", options: .caseInsensitive) != nil }
         let touchID = group.contains { $0.label == "Use Password..." }
         let asks = mentionsPassword && !touchID
-        let title = text.min { $0.rect.minY < $1.rect.minY }?.rect ?? .null
+        let title = text.min { $0.rect.minY < $1.rect.minY }?.text ?? ""
         return Popup(buttons: macOrder(group), region: region, asksForPassword: asks,
                      asksForMacPassword: asks && isMacPasswordPrompt(text.map(\.text).joined(separator: " ")),
-                     titleRect: title)
+                     titleText: title)
+    }
+
+    /// Text compared as words, not as read: case, spaces and punctuation vary between reads.
+    static func wordsKey(_ text: String) -> String {
+        String(text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            .unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init))
     }
 
     /// Labels that turn a dialog down. Escape presses a dialog's cancel button, so a Mac
@@ -181,15 +190,40 @@ nonisolated enum PopupScout {
     }
 
     /// How macOS words its own password prompts: "Enter your password to allow this", "…in your
-    /// keychain", "an administrator name and password", "…wants to make changes". Prompts for
-    /// some other password (an account, a disk, a password manager's vault) don't count, even
-    /// when they borrow a phrase.
+    /// keychain", "…wants to make changes". Prompts for some other password (an account, a disk,
+    /// a password manager's vault) don't count, even when they borrow a phrase. Nor does one
+    /// that asks for a name too ("an administrator's name and password"): its empty name field
+    /// has the focus, so the password would be typed there, in plain sight.
     static func isMacPasswordPrompt(_ text: String) -> Bool {
         let t = text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
-        let mac = ["to allow this", "keychain", "administrator", "wants to make changes"]
+        let mac = ["to allow this", "keychain", "wants to make changes"]
         let other = ["apple account", "apple id", "icloud", "server", "website", "internet account", "game center",
-                     "passcode", "master password", "vault", "disk image", "encrypted", "1password", "bitwarden"]
+                     "passcode", "master password", "vault", "disk image", "encrypted", "1password", "bitwarden",
+                     "name and password", "administrator's name", "administrator name"]
         return mac.contains { t.contains($0) } && !other.contains { t.contains($0) }
+    }
+
+    /// Where a display's middle might be: the framebuffer spans every display side by side, and
+    /// the lock screen centres on one of them.
+    static func displayCentres(_ screen: CGSize) -> [CGFloat] {
+        let count = max(1, Int((screen.width / max(screen.height, 1) / 1.6).rounded()))
+        let each = (0..<count).map { (CGFloat($0) + 0.5) * screen.width / CGFloat(count) }
+        return count == 1 ? each : [screen.width / 2] + each
+    }
+
+    private static func centredOnADisplay(_ r: CGRect, screen: CGSize) -> Bool {
+        let centres = displayCentres(screen)
+        let span = screen.width / CGFloat(max(centres.count - 1, 1))
+        return centres.contains { abs(r.midX - $0) < 0.12 * span }
+    }
+
+    /// The lock screen's big clock: a time alone, tall, centred, in the top half.
+    static func showsBigClock(lines: [Line], screen: CGSize) -> Bool {
+        lines.contains { line in
+            line.text.trimmingCharacters(in: .whitespaces).wholeMatch(of: /\d{1,2}:\d{2}/) != nil
+                && line.rect.height >= 0.06 * screen.height && centredOnADisplay(line.rect, screen: screen)
+                && line.rect.midY < 0.45 * screen.height
+        }
     }
 
     /// The lock screen's password field: "Enter Password" (or "Touch ID or Enter Password"),
@@ -198,23 +232,20 @@ nonisolated enum PopupScout {
         lines.contains { line in
             let t = line.text.trimmingCharacters(in: .whitespaces).lowercased()
             return (t == "enter password" || t == "touch id or enter password")
-                && abs(line.rect.midX - screen.width / 2) < 0.12 * screen.width && line.rect.midY > 0.5 * screen.height
+                && centredOnADisplay(line.rect, screen: screen) && line.rect.midY > 0.5 * screen.height
         }
     }
 
-    /// Whether the whole screen read is the Mac's lock screen: its password field ("Enter
-    /// Password") low in the centre of an otherwise nearly empty screen. A big clock alone (a
-    /// screen saver can show one) or a dark screen (the display asleep) can't tell either way.
-    /// nil = can't tell.
+    /// Whether the whole screen read is the Mac's lock screen: its big clock above and its
+    /// password field ("Enter Password") below, on an otherwise nearly empty screen. Either one
+    /// alone can't tell (a screen saver shows a clock; a web page can ask to "Enter password"),
+    /// nor can a dark screen (the display asleep). nil = can't tell.
     static func lockScreen(lines: [Line], area: CGRect, screen: CGSize) -> Bool? {
-        let w = screen.width, h = screen.height
-        guard area.width >= 0.95 * w, area.height >= 0.95 * h, !lines.isEmpty else { return nil }
-        if showsPasswordField(lines: lines, screen: screen) { return lines.count <= 12 ? true : nil }
-        let clock = lines.contains { line in
-            line.text.trimmingCharacters(in: .whitespaces).wholeMatch(of: /\d{1,2}:\d{2}/) != nil
-                && line.rect.height >= 0.06 * h && abs(line.rect.midX - w / 2) < 0.12 * w && line.rect.midY < 0.45 * h
-        }
-        return clock ? nil : false
+        guard area.width >= 0.95 * screen.width, area.height >= 0.95 * screen.height, !lines.isEmpty else { return nil }
+        let field = showsPasswordField(lines: lines, screen: screen)
+        let clock = showsBigClock(lines: lines, screen: screen)
+        if field, clock, lines.count <= 16 { return true }
+        return field || clock ? nil : false
     }
 
     /// Left to right along a row, top to bottom down a stack.
@@ -282,10 +313,10 @@ nonisolated final class UpdateTracker: @unchecked Sendable {
     /// elsewhere on the screen.
     static let cell: CGFloat = 32
     private let lock = NSLock()
-    /// What changed in the current burst, as clusters of nearby rects: a caret blinking in one
-    /// place and the clock in another are two small changes, not one dialog-sized one.
-    private var clusters: [CGRect] = []
-    private var lastUpdate: TimeInterval = 0
+    /// What changed recently, as clusters of nearby rects, each with when it began and last
+    /// changed: a caret blinking in one place and a dialog in another are two changes, and the
+    /// dialog settles while the caret keeps blinking.
+    private var clusters: [(rect: CGRect, first: TimeInterval, last: TimeInterval)] = []
     private var columns = 0, rows = 0
     private var changedAt: [TimeInterval] = []
 
@@ -300,24 +331,35 @@ nonisolated final class UpdateTracker: @unchecked Sendable {
 
     func record(_ rect: CGRect, at t: TimeInterval) {
         lock.lock(); defer { lock.unlock() }
-        if let i = clusters.firstIndex(where: { $0.insetBy(dx: -48, dy: -48).intersects(rect) }) {
-            clusters[i] = clusters[i].union(rect)
+        if let i = clusters.firstIndex(where: { $0.rect.insetBy(dx: -48, dy: -48).intersects(rect) }) {
+            clusters[i].rect = clusters[i].rect.union(rect)
+            clusters[i].last = t
         } else if clusters.count < 32 {
-            clusters.append(rect)
+            clusters.append((rect, t, t))
         } else {
-            clusters = [clusters.reduce(rect) { $0.union($1) }]
+            let all = clusters.reduce(rect) { $0.union($1.rect) }
+            clusters = [(all, clusters.map(\.first).min() ?? t, t)]
         }
-        lastUpdate = t
         forCells(in: rect) { changedAt[$0] = t }
     }
 
-    /// The areas a burst of updates changed, once it has gone quiet (a dialog finished drawing).
-    /// Reported once; small ones (a caret blinking, the clock) are dropped.
-    func settledAreas(at t: TimeInterval, quiet: TimeInterval = 0.35, minSize: CGSize = CGSize(width: 150, height: 60)) -> [CGRect] {
+    /// The areas that changed and have since gone quiet (a dialog finished drawing), each on its
+    /// own, so a caret blinking elsewhere doesn't hold them back. Reported once; small ones (a
+    /// caret, the clock) are dropped.
+    /// - Parameter busyToo: also report big areas still changing (a dialog sliding in, a video):
+    ///   for a look that can't wait.
+    func settledAreas(at t: TimeInterval, quiet: TimeInterval = 0.35, minSize: CGSize = CGSize(width: 150, height: 60),
+                      busyToo: Bool = false) -> [CGRect] {
         lock.lock(); defer { lock.unlock() }
-        guard !clusters.isEmpty, t - lastUpdate >= quiet else { return [] }
-        var merged: [CGRect] = []
+        func big(_ r: CGRect) -> Bool { r.width >= minSize.width && r.height >= minSize.height }
+        var taken: [CGRect] = []
+        var kept: [(rect: CGRect, first: TimeInterval, last: TimeInterval)] = []
         for c in clusters {
+            if t - c.last >= quiet || (busyToo && big(c.rect)) { taken.append(c.rect) } else { kept.append(c) }
+        }
+        clusters = kept
+        var merged: [CGRect] = []
+        for c in taken {
             var c = c
             // Clusters that grew into each other are one area.
             while let i = merged.firstIndex(where: { $0.insetBy(dx: -48, dy: -48).intersects(c) }) {
@@ -325,8 +367,7 @@ nonisolated final class UpdateTracker: @unchecked Sendable {
             }
             merged.append(c)
         }
-        clusters = []
-        return merged.filter { $0.width >= minSize.width && $0.height >= minSize.height }
+        return merged.filter(big)
     }
 
     /// Something drew inside `rect` (or within a cell of it) after `t`.
@@ -355,6 +396,8 @@ nonisolated enum PopupReader {
         let picture: CGImage?
         /// The Mac's lock screen is showing (nil: this part of the screen can't tell).
         let locked: Bool?
+        /// Every line of text read, for checking a dialog is still the one read before.
+        var lines: [String] = []
     }
 
     /// - Parameters:
@@ -386,11 +429,11 @@ nonisolated enum PopupReader {
         }
         let area = CGRect(origin: origin, size: CGSize(width: w, height: h))
         let locked = PopupScout.lockScreen(lines: lines, area: area, screen: screen)
-        guard var popup = PopupScout.popup(buttons: buttons, lines: lines, recent: recent, screen: screen) else {
-            return Result(popup: nil, picture: nil, locked: locked)
+        guard let popup = PopupScout.popup(buttons: buttons, lines: lines, recent: recent, screen: screen) else {
+            return Result(popup: nil, picture: nil, locked: locked, lines: lines.map(\.text))
         }
-        if !popup.titleRect.isNull { popup.titleSignature = signature(of: popup.titleRect.integral, in: image, origin: origin) }
-        return Result(popup: popup, picture: copy(of: popup.region, in: image, origin: origin), locked: locked)
+        return Result(popup: popup, picture: copy(of: popup.region, in: image, origin: origin), locked: locked,
+                      lines: lines.map(\.text))
     }
 
     /// The lines of text in an image of part of the framebuffer at `origin`, in framebuffer

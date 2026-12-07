@@ -613,7 +613,8 @@ struct PopupScoutTests {
         #expect(PopupScout.isMacPasswordPrompt("Installer is trying to install new software. Enter your password to allow this."))
         #expect(PopupScout.isMacPasswordPrompt("codesign wants to access key \u{201C}dev\u{201D} in your keychain. To allow this, enter the \u{201C}login\u{201D} keychain password."))
         #expect(PopupScout.isMacPasswordPrompt("System Settings wants to make changes. Enter your password to allow this."))
-        #expect(PopupScout.isMacPasswordPrompt("Enter an administrator\u{2019}s name and password"))
+        // Asking for a name too: the empty name field has the focus, so the password isn't typed.
+        #expect(!PopupScout.isMacPasswordPrompt("Enter an administrator\u{2019}s name and password to allow this."))
         #expect(!PopupScout.isMacPasswordPrompt("Enter the password for your Apple Account \u{201C}me@example.com\u{201D}"))
         #expect(!PopupScout.isMacPasswordPrompt("Enter your name and password for the server \u{201C}nas\u{201D}."))
         #expect(!PopupScout.isMacPasswordPrompt("iCloud needs your password to allow this"))
@@ -635,7 +636,8 @@ struct PopupScoutTests {
         let field = PopupScout.Line(text: "Enter Password", rect: CGRect(x: 1340, y: 1400, width: 200, height: 30))
         let name = PopupScout.Line(text: "Zach", rect: CGRect(x: 1400, y: 1340, width: 80, height: 30))
         #expect(PopupScout.lockScreen(lines: [clock, name, field], area: whole, screen: screen) == true)
-        #expect(PopupScout.lockScreen(lines: [name, field], area: whole, screen: screen) == true)
+        // The field alone may be a web page asking to "Enter password": can't tell.
+        #expect(PopupScout.lockScreen(lines: [name, field], area: whole, screen: screen) == nil)
         // A big clock alone may be a screen saver: can't tell either way.
         #expect(PopupScout.lockScreen(lines: [clock], area: whole, screen: screen) == nil)
         // A dark screen (the display asleep) can't tell either.
@@ -652,6 +654,11 @@ struct PopupScoutTests {
         // The field check the lock card makes before typing.
         #expect(PopupScout.showsPasswordField(lines: [name, field], screen: screen))
         #expect(!PopupScout.showsPasswordField(lines: [clock, name], screen: screen))
+        // Two displays side by side: the lock screen centres on one of them.
+        let two = CGSize(width: screen.width * 2, height: screen.height)
+        let leftField = PopupScout.Line(text: "Enter Password", rect: field.rect)
+        let leftClock = PopupScout.Line(text: "9:41", rect: clock.rect)
+        #expect(PopupScout.lockScreen(lines: [leftClock, leftField], area: CGRect(origin: .zero, size: two), screen: two) == true)
     }
 
     @Test func theSameDialogReadAgainIsTheSame() {
@@ -681,6 +688,18 @@ struct PopupScoutTests {
         #expect(u.changed(CGRect(x: 1100, y: 900, width: 10, height: 10), since: 2))
         #expect(!u.changed(CGRect(x: 1100, y: 900, width: 10, height: 10), since: 3))
         #expect(!u.changed(CGRect(x: 2000, y: 100, width: 50, height: 50), since: 0))
+    }
+
+    @Test func aBlinkingCaretDoesntHoldBackASettledDialog() {
+        let u = UpdateTracker()
+        u.reset(size: screen)
+        u.record(CGRect(x: 1000, y: 800, width: 400, height: 300), at: 1)        // a dialog
+        for i in 0..<10 { u.record(CGRect(x: 100, y: 1500, width: 4, height: 30), at: 1 + Double(i) * 0.3) }   // a caret
+        #expect(u.settledAreas(at: 3.8) == [CGRect(x: 1000, y: 800, width: 400, height: 300)])
+        // Dictation's look takes a big area that's still changing, too.
+        u.record(CGRect(x: 600, y: 200, width: 300, height: 200), at: 4)
+        #expect(u.settledAreas(at: 4.1).isEmpty)
+        #expect(u.settledAreas(at: 4.1, busyToo: true) == [CGRect(x: 600, y: 200, width: 300, height: 200)])
     }
 
     @Test func smallChangesFarApartDontAddUpToADialog() {
@@ -814,14 +833,16 @@ struct PopupSessionTests {
         #expect(!PopupScout.isCancelLike("Always Allow"))
     }
 
-    @Test func aChangedTitleMeansADifferentDialog() async throws {
+    @Test func theDialogIsReadAgainJustBeforeTyping() async throws {
         let s = VNCSession.demo()
         await s.lookForPopup(now: 100)
         let popup = try #require(s.popup)
-        #expect(popup.titleSignature != 0)
-        #expect(s.popupStillShown(popup))
-        paint(CGRect(x: popup.titleRect.minX + 4, y: popup.titleRect.minY + 2, width: 6, height: 6), in: s)
-        #expect(!s.popupStillShown(popup))
+        #expect(!popup.titleText.isEmpty)
+        #expect(popup.isActive)
+        let fresh = await s.rereadPopup(popup)
+        #expect(fresh?.isSame(as: popup) == true)
+        #expect(fresh?.isActive == true)
+        #expect(PopupScout.wordsKey("Don\u{2019}t  Allow!") == PopupScout.wordsKey("dont allow"))
     }
 
     @Test func aHiddenDialogStillStopsTypingUntilItsGone() async throws {
@@ -860,15 +881,14 @@ struct PopupSessionTests {
         #expect(s.toast?.text == "Answered")
     }
 
-    @Test func aDialogThatLostFocusIsCheckedBeforeTyping() async throws {
+    @Test func aDialogThatLostFocusIsntTypedInto() async throws {
         let s = VNCSession.demo()
         await s.lookForPopup(now: 100)
         let popup = try #require(s.popup)
-        #expect(s.popupStillShown(popup))
-        let allow = popup.buttons[1]
-        paint(CGRect(x: allow.faceRect.minX + 2, y: allow.faceRect.minY + 2, width: 4, height: 4), in: s)
-        #expect(!s.popupStillShown(popup))
-        #expect(s.popupChecking)
+        // Its highlighted button turned grey: it's not the Mac's active window any more.
+        paint(DemoFramebuffer.dialogButtons.allow, in: s, red: 0.86, green: 0.86, blue: 0.86)
+        let fresh = await s.rereadPopup(popup)
+        #expect(fresh?.isActive != true)
     }
 
     @Test func aDismissedDialogStaysDismissed() async {
@@ -921,12 +941,18 @@ struct ShortcutTests {
         #expect(SpotlightText.query("\n\t ") == "")
     }
 
-    @Test func returnWaitsForSpotlightToShowTheName() {
-        #expect(SpotlightText.shows("Activity Monitor", in: ["Spotlight Search", "ActivityMonitor — Application"]))
-        #expect(SpotlightText.shows("System Settings", in: ["system settings"]))
-        #expect(SpotlightText.shows("Café", in: ["Cafe"]))
-        #expect(!SpotlightText.shows("Safari", in: ["Messages", "Mail"]))
-        #expect(!SpotlightText.shows("...", in: ["anything"]))
+    @Test func openAppTypesOnlyIntoSpotlightAndReturnWaitsForTheName() {
+        // Spotlight opened: new words appeared where it draws.
+        #expect(SpotlightText.appeared(in: ["Inbox", "Spotlight Search"], before: ["Inbox"]))
+        #expect(!SpotlightText.appeared(in: ["Inbox", ""], before: ["Inbox"]))
+        #expect(!SpotlightText.appeared(in: ["Inbox"], before: ["inbox"]))
+        // Its field shows the name, newly, at the start of a line.
+        #expect(SpotlightText.showsNew("Activity Monitor", in: ["ActivityMonitor — Application"], before: ["Spotlight Search"]))
+        #expect(SpotlightText.showsNew("Café", in: ["Cafe"], before: []))
+        #expect(!SpotlightText.showsNew("Mail", in: ["Mailboxes are full"], before: ["Mailboxes are full"]))
+        #expect(!SpotlightText.showsNew("Mail", in: ["Check your Mail"], before: []))
+        #expect(!SpotlightText.showsNew("Safari", in: ["Messages", "Mail"], before: []))
+        #expect(!SpotlightText.showsNew("...", in: ["anything"], before: []))
     }
 
     @Test func bonjourTargetsBecomeHostnames() {
@@ -985,6 +1011,7 @@ struct ShortcutTests {
     @Test func aRefusedLockScreenPasswordSaysSo() async {
         let s = VNCSession.demo()
         s.unlockCheckDelay = .milliseconds(10)
+        s.demoRefusesPasswords = true
         s.lockMac()
         // Typed by hand (not the saved one), and the demo lock screen keeps asking.
         s.notePasswordSent()
@@ -995,6 +1022,28 @@ struct ShortcutTests {
         s.closeLockCard()
         #expect(!s.macLocked)
         #expect(s.lockCardClosed)
+    }
+
+    @Test func aHandTypedPasswordUnlocksTheDemo() async {
+        let s = VNCSession.demo()
+        s.unlockCheckDelay = .milliseconds(10)
+        s.lockMac()
+        s.notePasswordSent()
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(!s.macLocked)
+        #expect(s.toast?.text == "Unlocked")
+    }
+
+    @Test func hidingTheLockCardKeepsWhereItGotTo() {
+        let s = VNCSession.demo()
+        s.lockMac()
+        s.notePasswordTyped(onLockScreen: true)
+        s.closeLockCard()
+        #expect(s.lockCardClosed)
+        s.showLockCard()
+        #expect(s.macLocked)
+        // Still typed: Face ID isn't offered again to type it twice.
+        #expect(s.lockNote == .typed)
     }
 
     @Test func dictationWontStartOverAPopUp() async {

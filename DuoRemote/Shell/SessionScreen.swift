@@ -133,7 +133,7 @@ struct SessionScreen: View {
                 // Laptop pose: the text box floats on the keyboard's top edge, or above the key
                 // strip in keyboard mode (keyboard avoidance is off in laptop pose, so it's placed
                 // by hand).
-                if let f = laptopFold, passwordSentID != nil, !composeShown, session.popup == nil {
+                if let f = laptopFold, passwordSentID != nil, !composeShown, session.popup == nil, !session.macLocked {
                     let stripTop = deckMode == .keyboard ? f.minY - max((Self.stripHeight - f.height) / 2, 0) : .infinity
                     let top = min(keyboardTop ?? fullSize.height, stripTop)
                     PasswordSentChip(retry: typePasswordAgain)
@@ -292,7 +292,7 @@ struct SessionScreen: View {
                 if !barCollapsed {
                     VStack(spacing: 6) {
                         // The pop-up card says this itself, from what's on the Mac.
-                        if passwordSentID != nil, !composeShown, session.popup == nil {
+                        if passwordSentID != nil, !composeShown, session.popup == nil, !session.macLocked {
                             PasswordSentChip(retry: typePasswordAgain)
                                 .transition(.opacity)
                         }
@@ -611,9 +611,12 @@ private struct PopupCard: View {
         }
     }
 
+    /// Little room (landscape with the keyboard up): the buttons only.
+    private var compact: Bool { room.height < 170 }
+
     private var controls: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let detail {
+            if let detail, !compact {
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -662,7 +665,7 @@ private struct PopupCard: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .accessibilityLabel("Password typed into the dialog")
-        } else if popup.asksForMacPassword, coordinator.canTypeSavedPassword, !savedRefused {
+        } else if popup.asksForMacPassword, popup.isActive, coordinator.canTypeSavedPassword, !savedRefused {
             HStack(spacing: 8) {
                 Button {
                     Task { await coordinator.typeSavedPassword(into: .dialog(popup)) }
@@ -715,9 +718,9 @@ private struct PopupCard: View {
                 "Some Mac dialogs ignore remote clicks. If it stays open, it needs someone at the Mac."
             }
         case .passwordRefused(saved: true) where session.signedInWithSavedPassword:
-            "The saved password signs in to this Mac, so this pop-up may want a different one: an administrator's, or an older keychain password. Type it yourself."
+            "The saved password signs in to this Mac, so this pop-up may want a different one: an administrator's, or an older keychain password. Check Caps Lock on the Mac and type it yourself."
         case .passwordRefused(saved: true):
-            "The saved password didn't work here. Type it yourself; if it's out of date, update it in Edit Mac."
+            "The saved password didn't work here. Check Caps Lock on the Mac and type it yourself; if it's out of date, update it in Edit Mac."
         case .passwordRefused(saved: false):
             "It may have been wrong or empty, or the Mac is asking a second time. Hidden typing is open; check Caps Lock and the Mac's keyboard layout."
         case .passwordTyped:

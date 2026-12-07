@@ -61,14 +61,24 @@ enum SpotlightText {
             .trimmingCharacters(in: .whitespaces)
     }
 
-    /// Spotlight is showing `name`: some line read near its field has it, ignoring case,
-    /// accents, spaces and punctuation (text recognition doesn't always keep those).
-    static func shows(_ name: String, in lines: [String]) -> Bool {
-        func key(_ s: String) -> String {
-            String(s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-                .unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init))
+    /// Spotlight opened: a line of text (its search field, or the last search) appeared that
+    /// wasn't there before ⌘Space. A blinking caret or a redraw without words doesn't count.
+    static func appeared(in now: [String], before: [String]) -> Bool {
+        let old = Set(before.map(PopupScout.wordsKey))
+        return now.contains { !PopupScout.wordsKey($0).isEmpty && !old.contains(PopupScout.wordsKey($0)) }
+    }
+
+    /// Spotlight's field shows `name`: a line that wasn't there before typing starts with it,
+    /// ignoring case, accents, spaces and punctuation (text recognition doesn't always keep
+    /// those). Text that merely contains it ("Mailboxes" for "Mail" in a chat) doesn't count
+    /// unless it's new and starts with it.
+    static func showsNew(_ name: String, in now: [String], before: [String]) -> Bool {
+        let wanted = PopupScout.wordsKey(name)
+        guard !wanted.isEmpty else { return false }
+        let old = Set(before.map(PopupScout.wordsKey))
+        return now.contains { line in
+            let key = PopupScout.wordsKey(line)
+            return key.hasPrefix(wanted) && !old.contains(key)
         }
-        let wanted = key(name)
-        return !wanted.isEmpty && lines.contains { key($0).contains(wanted) }
     }
 }
