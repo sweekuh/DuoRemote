@@ -18,17 +18,18 @@ struct TouchInterpreterTests {
         #expect(t.update(touches: [:], time: 0.1) == [.click(.left, at: CGPoint(x: 50, y: 60))])
     }
 
-    @Test mutating func slowLiftIsNotATap() {
+    @Test mutating func slowTapStillClicks() {
         _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
-        #expect(t.update(touches: [:], time: 0.27).isEmpty)
+        #expect(t.update(touches: [:], time: 0.28) == [.click(.left, at: nil)])
     }
 
     @Test mutating func dragMovesPointer() {
         _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
         let out = t.update(touches: [0: CGPoint(x: 120, y: 100)], time: 0.05)
-        guard case let .pointerDelta(d, _)? = out.first else { Issue.record("no delta"); return }
+        guard case let .pointerDelta(d, _, direct)? = out.first else { Issue.record("no delta"); return }
         #expect(d == CGVector(dx: 20, dy: 0))
-        #expect(t.update(touches: [:], time: 0.1).isEmpty)
+        #expect(!direct)
+        #expect(t.update(touches: [:], time: 0.1) == [.settle(undoMoves: 0)])
     }
 
     @Test mutating func holdThenDragIsButtonDrag() {
@@ -37,7 +38,63 @@ struct TouchInterpreterTests {
         #expect(t.tick(time: 0.31) == [.grabbed, .buttonDown(at: nil)])
         let move = t.update(touches: [0: CGPoint(x: 140, y: 100)], time: 0.4)
         guard case .pointerDelta? = move.first else { Issue.record("no move"); return }
-        #expect(t.update(touches: [:], time: 0.5) == [.buttonUp])
+        #expect(t.update(touches: [:], time: 0.5) == [.settle(undoMoves: 0), .buttonUp])
+    }
+
+    @Test mutating func directHoldDragsFinelyNotUnderTheFinger() {
+        t.mode = .direct
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        #expect(t.tick(time: 0.31) == [.grabbed, .buttonDown(at: CGPoint(x: 100, y: 100))])
+        let move = t.update(touches: [0: CGPoint(x: 104, y: 100)], time: 0.4)
+        guard case let .pointerDelta(d, _, direct)? = move.first else { Issue.record("no move"); return }
+        #expect(d == CGVector(dx: 4, dy: 0))
+        #expect(direct)
+    }
+
+    // MARK: Lift-off roll
+
+    /// Move the pointer, stop on the target, then lift: the finger rolls a few points.
+    @Test mutating func rollAfterAimingIsUndone() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.update(touches: [0: CGPoint(x: 130, y: 100)], time: 0.05)
+        _ = t.update(touches: [0: CGPoint(x: 160, y: 100)], time: 0.10)
+        // Resting on the target sends no samples; then the lift rolls the finger.
+        _ = t.update(touches: [0: CGPoint(x: 163, y: 102)], time: 0.45)
+        _ = t.update(touches: [0: CGPoint(x: 166, y: 104)], time: 0.47)
+        #expect(t.update(touches: [:], time: 0.48) == [.settle(undoMoves: 2)])
+    }
+
+    /// Hold to press a button, then lift: the release goes where the press was aimed.
+    @Test mutating func rollBeforeReleaseIsUndone() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.tick(time: 0.31)
+        _ = t.update(touches: [0: CGPoint(x: 103, y: 101)], time: 0.36)
+        _ = t.update(touches: [0: CGPoint(x: 106, y: 103)], time: 0.38)
+        #expect(t.update(touches: [:], time: 0.39) == [.settle(undoMoves: 2), .buttonUp])
+    }
+
+    @Test mutating func flickIsKept() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.update(touches: [0: CGPoint(x: 130, y: 100)], time: 0.05)
+        _ = t.update(touches: [0: CGPoint(x: 200, y: 100)], time: 0.10)
+        #expect(t.update(touches: [:], time: 0.15) == [.settle(undoMoves: 0)])
+    }
+
+    /// Still travelling when the finger lifts: that's not aiming, so nothing is taken back.
+    @Test mutating func movingIntoTheLiftIsKept() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        var x: CGFloat = 100
+        for i in 1...25 {
+            x += 3   // 150 pt/s
+            _ = t.update(touches: [0: CGPoint(x: x, y: 100)], time: Double(i) * 0.02)
+        }
+        #expect(t.update(touches: [:], time: 0.5) == [.settle(undoMoves: 0)])
+    }
+
+    @Test mutating func quickTouchIsNeverUndone() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.update(touches: [0: CGPoint(x: 110, y: 100)], time: 0.03)
+        #expect(t.update(touches: [:], time: 0.06) == [.settle(undoMoves: 0)])
     }
 
     @Test mutating func twoFingerTapIsRightClick() {
@@ -75,6 +132,114 @@ struct TouchInterpreterTests {
         #expect(InputController.gain(speed: 0) == 1)
         #expect(InputController.gain(speed: 5000) == 2.5)
     }
+
+    @Test func slowMovementIsFinerThanTheFinger() {
+        #expect(InputController.gain(speed: 10, precision: 0.3) == 0.3)
+        #expect(InputController.gain(speed: 250, precision: 0.3) == 1)
+        let mid = InputController.gain(speed: 120, precision: 0.3)
+        #expect(mid > 0.3 && mid < 1)
+    }
+
+    @Test func precisionFollowsHowSmallTheMacIsDrawn() {
+        #expect(InputController.precision(scale: 0.05) == 0.25)
+        #expect(abs(InputController.precision(scale: 0.2) - 0.5) < 1e-9)
+        #expect(InputController.precision(scale: 1) == 1)
+    }
+}
+
+@MainActor
+struct PointerSettleTests {
+    @Test func settleTakesBackTheRoll() {
+        let s = VNCSession.demo()
+        #expect(s.requestControl())
+        s.viewport.setBounds(CGSize(width: 400, height: 300), insets: .zero, displayScale: 3)
+        let input = InputController(session: s)
+        input.handle([.pointerDelta(CGVector(dx: 10, dy: 0), speed: 300)])
+        let aimed = s.pointer
+        input.handle([.pointerDelta(CGVector(dx: 2, dy: 1), speed: 40), .pointerDelta(CGVector(dx: 2, dy: 1), speed: 40)])
+        #expect(s.pointer != aimed)
+        input.handle([.settle(undoMoves: 2)])
+        #expect(s.pointer == aimed)
+    }
+
+    @Test func directDragNeverOutrunsTheFinger() {
+        let s = VNCSession.demo()
+        #expect(s.requestControl())
+        s.viewport.setBounds(CGSize(width: 400, height: 300), insets: .zero, displayScale: 3)
+        let input = InputController(session: s)
+        let before = s.viewport.toView(s.pointer)
+        input.handle([.pointerDelta(CGVector(dx: 20, dy: 0), speed: 3000, direct: true)])
+        let after = s.viewport.toView(s.pointer)
+        #expect(abs((after.x - before.x) - 20) < 0.01)
+    }
+}
+
+@MainActor
+struct LoupeTests {
+    @Test func magnifiesSmallScreensMore() {
+        #expect(Loupe.zoom(scale: 0.1) == 5)
+        #expect(abs(Loupe.zoom(scale: 0.2) - 3) < 1e-9)
+        #expect(Loupe.zoom(scale: 1) == 2.2)
+        #expect(Loupe.helpsAiming(scale: 0.2))
+        #expect(!Loupe.helpsAiming(scale: 0.3))
+    }
+
+    private let area = CGRect(x: 0, y: 0, width: 400, height: 800)
+
+    @Test func sitsOnThePointerWhenNoFingerCoversIt() {
+        #expect(Loupe.center(source: CGPoint(x: 200, y: 400), radius: 92, clearOfFinger: false, in: area) == CGPoint(x: 200, y: 400))
+        #expect(Loupe.center(source: CGPoint(x: 10, y: 10), radius: 92, clearOfFinger: false, in: area) == CGPoint(x: 92, y: 92))
+    }
+
+    @Test func clearsTheFingerAboveOrBeside() {
+        #expect(Loupe.center(source: CGPoint(x: 200, y: 400), radius: 92, clearOfFinger: true, in: area) == CGPoint(x: 200, y: 276))
+        // A window's close button near the top: no room above, so beside, away from the edge.
+        #expect(Loupe.center(source: CGPoint(x: 50, y: 60), radius: 92, clearOfFinger: true, in: area) == CGPoint(x: 174, y: 92))
+        #expect(Loupe.center(source: CGPoint(x: 380, y: 60), radius: 92, clearOfFinger: true, in: area) == CGPoint(x: 256, y: 92))
+    }
+
+    @Test func staysCentredInASmallArea() {
+        let small = CGRect(x: 0, y: 0, width: 100, height: 100)
+        #expect(Loupe.center(source: CGPoint(x: 5, y: 5), radius: 92, clearOfFinger: false, in: small) == CGPoint(x: 50, y: 50))
+    }
+}
+
+@MainActor
+struct AimTrackerTests {
+    @Test func slowSteeringBringsTheLoupe() {
+        var a = AimTracker()
+        a.moved(speed: 50, at: 0)
+        #expect(!a.isAiming(at: 0.1))
+        a.moved(speed: 60, at: 0.35)
+        #expect(a.isAiming(at: 0.35))
+    }
+
+    @Test func travellingFastPutsItAway() {
+        var a = AimTracker()
+        a.moved(speed: 50, at: 0)
+        a.moved(speed: 900, at: 0.4)
+        #expect(!a.isAiming(at: 0.4))
+    }
+
+    @Test func itLingersBrieflyAfterTheLift() {
+        var a = AimTracker()
+        a.moved(speed: 50, at: 0)
+        a.moved(speed: 50, at: 0.4)
+        a.lifted(at: 0.5)
+        #expect(a.isAiming(at: 1.2))
+        #expect(!a.isAiming(at: 1.6))
+        // A fresh touch long after settles again first; then resting the finger keeps it up.
+        a.moved(speed: 40, at: 2)
+        #expect(!a.isAiming(at: 2.1))
+        #expect(a.isAiming(at: 5))
+    }
+
+    @Test func aClickEndsIt() {
+        var a = AimTracker()
+        a.moved(speed: 50, at: 0)
+        a.stop()
+        #expect(!a.isAiming(at: 0.5))
+    }
 }
 
 @MainActor
@@ -84,12 +249,12 @@ struct TouchIntentGateTests {
         #expect(!TouchIntent.zoom(factor: 2, anchor: .zero).reachesMac)
         #expect(!TouchIntent.pan(CGVector(dx: 1, dy: 1)).reachesMac)
         #expect(!TouchIntent.panEnded(velocity: .zero).reachesMac)
+        #expect(!TouchIntent.settle(undoMoves: 2).reachesMac)
     }
 
     @Test func pointerClicksAndScrollsReachTheMac() {
         #expect(TouchIntent.click(.left, at: nil).reachesMac)
         #expect(TouchIntent.buttonDown(at: nil).reachesMac)
-        #expect(TouchIntent.pointerAt(.zero).reachesMac)
         #expect(TouchIntent.pointerDelta(CGVector(dx: 1, dy: 0), speed: 10).reachesMac)
         #expect(TouchIntent.scroll(CGVector(dx: 0, dy: 4)).reachesMac)
         #expect(TouchIntent.scrollEnded(velocity: .zero).reachesMac)

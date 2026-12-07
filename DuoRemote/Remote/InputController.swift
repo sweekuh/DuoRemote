@@ -23,6 +23,8 @@ final class InputController {
     private var lastScrollTime: CFTimeInterval = 0
     private var scrollMomentum: CGVector?
     private var panMomentum: CGVector?
+    /// Where the pointer was before each recent finger move, newest last (for `.settle`).
+    private var trail: [CGPoint] = []
     var onGrab: (() -> Void)?
     var onClick: (() -> Void)?
 
@@ -47,27 +49,39 @@ final class InputController {
             return
         }
         let vp = session.viewport
+        let now = CACurrentMediaTime()
         switch intent {
-        case let .pointerDelta(d, speed):
-            let g = Self.gain(speed: speed) / max(vp.scale, 0.0001)
-            let p = CGPoint(x: session.pointer.x + d.dx * g, y: session.pointer.y + d.dy * g)
-            session.movePointer(to: p)
+        case let .pointerDelta(d, speed, direct):
+            var g = Self.gain(speed: speed, precision: Self.precision(scale: vp.scale))
+            if direct { g = min(g, 1) }
+            g /= max(vp.scale, 0.0001)
+            trail.append(session.pointer)
+            if trail.count > 64 { trail.removeFirst(trail.count - 64) }
+            session.movePointer(to: CGPoint(x: session.pointer.x + d.dx * g, y: session.pointer.y + d.dy * g))
             session.viewport.follow(session.pointer)
-        case let .pointerAt(v):
-            session.movePointer(to: vp.toContent(v))
+            session.aim.moved(speed: speed, at: now)
+        case let .settle(k):
+            session.aim.lifted(at: now)
+            guard k > 0, !trail.isEmpty, session.canSendInput else { break }
+            let back = min(k, trail.count)
+            session.movePointer(to: trail[trail.count - back])
+            trail.removeLast(back)
         case let .click(button, at):
+            session.aim.stop()
             if let at { session.movePointer(to: vp.toContent(at)) }
             session.click(button == .left ? .left : .right)
             onClick?()
         case let .buttonDown(at):
+            session.aim.stop()
             if let at { session.movePointer(to: vp.toContent(at)) }
             session.buttonDown(.left)
         case .buttonUp:
+            session.aim.stop()
             session.buttonUp(.left)
         case .grabbed:
             onGrab?()
         case let .scroll(d):
-            let now = CACurrentMediaTime()
+            session.aim.stop()
             let dt = max(now - lastScrollTime, 1.0 / 120)
             lastScrollTime = now
             scroll(by: d, speed: dt > 0.1 ? 0 : d.length / CGFloat(dt))
@@ -75,8 +89,10 @@ final class InputController {
             scrollRemainder = .zero
             if v.length > tuning.momentumMinSpeed { scrollMomentum = v }
         case let .zoom(factor, anchor):
+            session.aim.stop()
             session.viewport.zoom(by: factor, anchor: anchor)
         case let .pan(d):
+            session.aim.stop()
             session.viewport.pan(by: d)
         case let .panEnded(v):
             if v.length > tuning.momentumMinSpeed { panMomentum = v }
@@ -127,10 +143,25 @@ final class InputController {
         return 1 + 4 * (t * t * (3 - 2 * t))
     }
 
-    /// Pointer acceleration: 1× when slow, up to 2.5× when flicking.
-    static func gain(speed: CGFloat) -> CGFloat {
-        let t = min(max((speed - 200) / 1000, 0), 1)
-        return 1 + 1.5 * (t * t * (3 - 2 * t))
+    /// Pointer acceleration, in pointer points per finger point: slow, careful movement is finer
+    /// than the finger (down to `precision`) so small controls can be hit; ordinary speed is 1:1;
+    /// flicks go up to 2.5× to cross the screen. Speeds in finger pt/s.
+    static func gain(speed: CGFloat, precision: CGFloat = 1) -> CGFloat {
+        if speed < 250 {
+            return precision + (1 - precision) * smoothstep((speed - 30) / 220)
+        }
+        return 1 + 1.5 * smoothstep((speed - 250) / 1000)
+    }
+
+    /// How fine slow movement gets on a screen drawn at `scale` points per Mac pixel: about 2.5
+    /// Mac pixels per finger point, never coarser than the finger and never finer than a quarter.
+    static func precision(scale: CGFloat) -> CGFloat {
+        min(max(scale * 2.5, 0.25), 1)
+    }
+
+    private static func smoothstep(_ x: CGFloat) -> CGFloat {
+        let t = min(max(x, 0), 1)
+        return t * t * (3 - 2 * t)
     }
 }
 
@@ -143,8 +174,9 @@ extension TouchIntent {
     /// a held button must always be able to come back up.
     var reachesMac: Bool {
         switch self {
-        case .pointerDelta, .pointerAt, .click, .buttonDown, .grabbed, .scroll, .scrollEnded: true
-        case .buttonUp, .zoom, .pan, .panEnded: false
+        case .pointerDelta, .click, .buttonDown, .grabbed, .scroll, .scrollEnded: true
+        // Settling only takes back moves already made (or blocked).
+        case .settle, .buttonUp, .zoom, .pan, .panEnded: false
         }
     }
 }

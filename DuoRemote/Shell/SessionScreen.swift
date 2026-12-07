@@ -483,6 +483,12 @@ private struct FloatingChrome: View {
                                 .transition(.move(edge: .top).combined(with: .opacity))
                         }
                     }
+                    // This corner is where a Mac window's close and minimise buttons often are:
+                    // step aside while the pointer is under it, and let touches through.
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.chromeFrame = $0 }
+                    .opacity(session.pointerUnderChrome ? 0.12 : 1)
+                    .allowsHitTesting(!session.pointerUnderChrome)
+                    .animation(.easeOut(duration: 0.15), value: session.pointerUnderChrome)
                     .padding([.top, .leading], 12)
                     .frame(width: region.width, height: region.height, alignment: .topLeading)
                     .offset(x: region.minX, y: region.minY)

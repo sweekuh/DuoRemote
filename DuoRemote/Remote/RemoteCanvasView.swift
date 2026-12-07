@@ -39,6 +39,12 @@ final class RemoteCanvasView: UIView, SessionDisplay {
     private var wasConnectedOnce = false
     private var heldSince: CFTimeInterval?
     private var loupeAmount: Float = 0
+    /// Where the loupe is drawn this frame (the pointer is drawn at its centre while it shows).
+    private var loupeCenter: CGPoint = .zero
+    /// The loupe opened under a finger (direct touch), so it sits clear of it until it closes.
+    private var loupeAvoidsFinger = false
+    /// The pointer position last checked against the floating controls.
+    private var chromeCheckedPointer: CGPoint?
     #if DEBUG
     /// Screenshot aids: freeze an effect mid-way (`-fxFrost`, `-fxLoupe`, `-fxMaterialise`, `-fxRipple`).
     private static let fxPreview = Set(ProcessInfo.processInfo.arguments.filter { $0.hasPrefix("-fx") })
@@ -109,7 +115,11 @@ final class RemoteCanvasView: UIView, SessionDisplay {
             if laidOutSize != .zero { abandonTouches() }
             laidOutSize = bounds.size
         }
-        session.viewport.setBounds(bounds.size, insets: obscuredInsets, displayScale: scale)
+        // A small margin all round keeps the Mac's pixels clear of the control edge's stroke.
+        let m = Self.edgeMargin
+        let insets = UIEdgeInsets(top: obscuredInsets.top + m, left: obscuredInsets.left + m,
+                                  bottom: obscuredInsets.bottom + m, right: obscuredInsets.right + m)
+        session.viewport.setBounds(bounds.size, insets: insets, displayScale: scale)
         // Never draw from layout: a fold or rotation lays out many times in a row, and each draw
         // can block waiting for a drawable. The display link draws once per frame instead.
         needsRender = true
@@ -168,6 +178,8 @@ final class RemoteCanvasView: UIView, SessionDisplay {
         render()
     }
 
+    private static let edgeMargin: CGFloat = 3
+
     private func render() {
         guard needsRender, let renderer, bounds.width > 0, bounds.height > 0,
               metalLayer.drawableSize.width > 0, metalLayer.drawableSize.height > 0 else { return }
@@ -176,6 +188,25 @@ final class RemoteCanvasView: UIView, SessionDisplay {
         renderer.draw(in: metalLayer, frame: vp.contentFrame, bounds: bounds.size,
                       crisp: vp.scale * traitCollection.displayScale >= 2, fx: currentFX(now: CACurrentMediaTime()))
         updateCursorPosition()
+        updatePointerUnderChrome()
+    }
+
+    /// The session's floating controls fade out of the way while the pointer is under them, so
+    /// whatever the Mac shows there (a window's close button, the Apple menu) can be seen and clicked.
+    private func updatePointerUnderChrome() {
+        guard session.display === self, window != nil else { return }
+        // Only a pointer the user moves there while controlling sends them aside: one left there
+        // from before (or at the corner it starts in) mustn't hide the switch that takes control.
+        guard session.gate.mode == .control, !session.chromeFrame.isNull else {
+            chromeCheckedPointer = session.pointer
+            if session.pointerUnderChrome { session.pointerUnderChrome = false }
+            return
+        }
+        guard session.pointer != chromeCheckedPointer else { return }
+        chromeCheckedPointer = session.pointer
+        let p = convert(session.viewport.toView(session.pointer), to: nil)
+        let under = session.chromeFrame.insetBy(dx: -16, dy: -16).contains(p)
+        if under != session.pointerUnderChrome { session.pointerUnderChrome = under }
     }
 
     // MARK: SessionDisplay
@@ -216,15 +247,25 @@ final class RemoteCanvasView: UIView, SessionDisplay {
         if Self.fxPreview.contains("-fxFrost") { frostTarget = 1 }
         frost += (frostTarget - frost) * Float(min(dt * 4, 1))
         if abs(frostTarget - frost) < 0.002 { frost = frostTarget }
-        // Precision loupe while a drag is held for a moment.
+        // Precision loupe while a drag is held for a moment, or while the pointer is steered slowly
+        // over a screen drawn small. It's a tool, not decoration: the Effects setting doesn't hide it.
         if session.isButtonHeld { heldSince = heldSince ?? now } else { heldSince = nil }
-        var loupeTarget: Float = (on && heldSince.map { now - $0 > 0.25 } == true) ? 1 : 0
+        let held = heldSince.map { now - $0 > 0.25 } == true
+        let aiming = session.aim.isAiming(at: now) && Loupe.helpsAiming(scale: session.viewport.scale)
+        var loupeTarget: Float = (held || aiming) ? 1 : 0
         if Self.fxPreview.contains("-fxLoupe") { loupeTarget = 1 }
+        if loupeAmount == 0, loupeTarget > 0 {
+            loupeAvoidsFinger = (inputModeOverride ?? session.inputMode) == .direct && !interpreter.isIdle
+        }
         if Self.fxPreview.contains("-fxRipple"), ripples.isEmpty {
             ripples.append(Ripple(point: session.viewport.toView(session.pointer), start: now - 0.25, strength: 1))
         }
-        loupeAmount += (loupeTarget - loupeAmount) * Float(min(dt * 12, 1))
-        if abs(loupeTarget - loupeAmount) < 0.01 { loupeAmount = loupeTarget }
+        if theme.motion {
+            loupeAmount += (loupeTarget - loupeAmount) * Float(min(dt * 12, 1))
+            if abs(loupeTarget - loupeAmount) < 0.01 { loupeAmount = loupeTarget }
+        } else {
+            loupeAmount = loupeTarget
+        }
         if let s = materialiseStart, now - s > 1.0 { materialiseStart = nil }
         // Frost only animates while settling or reconnecting; a settled frost is a still image.
         let frostAnimating = (frost > 0 && frost < 1) || (frost > 0 && session.status == .connecting)
@@ -246,18 +287,16 @@ final class RemoteCanvasView: UIView, SessionDisplay {
         if rs.count > 2 { t.2 = rs[2] }; if rs.count > 3 { t.3 = rs[3] }
         fx.ripples = t
         if loupeAmount > 0 {
-            let src = session.viewport.toView(session.pointer)
-            let radius = 92 * CGFloat(loupeAmount)
-            // Direct touch: the finger covers the pointer, so lift the lens above it.
-            let lift: CGFloat = (inputModeOverride ?? session.inputMode) == .direct ? 124 : 0
-            var c = CGPoint(x: src.x, y: src.y - lift)
-            c.x = min(max(c.x, radius), bounds.width - radius)
-            c.y = min(max(c.y, radius), bounds.height - radius)
+            let vp = session.viewport
+            let src = vp.toView(session.pointer)
+            // Placed for its full size, so it grows in place rather than sliding.
+            let c = Loupe.center(source: src, radius: Loupe.radius, clearOfFinger: loupeAvoidsFinger, in: vp.visibleRect)
+            loupeCenter = c
             fx.loupeOn = 1
-            fx.loupeRadius = Float(max(radius, 1))
+            fx.loupeRadius = Float(max(Loupe.radius * CGFloat(loupeAmount), 1))
             fx.loupeCenter = SIMD2(Float(c.x), Float(c.y))
             fx.loupeSource = SIMD2(Float(src.x), Float(src.y))
-            fx.loupeZoom = 2.2
+            fx.loupeZoom = Float(Loupe.zoom(scale: vp.scale))
         }
         return fx
     }
@@ -292,7 +331,13 @@ final class RemoteCanvasView: UIView, SessionDisplay {
         let vp = session.viewport
         // Remote cursor pixels at the canvas scale, but never smaller than 20 pt tall.
         let s = max(vp.scale, 20 / CGFloat(max(img.height, 1)))
-        let p = vp.toView(session.pointer)
+        var p = vp.toView(session.pointer)
+        // While the loupe shows, the pointer is drawn at its centre — over the spot it magnifies —
+        // so the user aims at what they see, wherever the lens had to go.
+        if loupeAmount > 0 {
+            let a = CGFloat(loupeAmount)
+            p = CGPoint(x: p.x + (loupeCenter.x - p.x) * a, y: p.y + (loupeCenter.y - p.y) * a)
+        }
         cursorLayer.frame = CGRect(x: p.x - cursorHotspot.x * s, y: p.y - cursorHotspot.y * s,
                                    width: CGFloat(img.width) * s, height: CGFloat(img.height) * s)
     }

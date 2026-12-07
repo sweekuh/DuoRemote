@@ -88,6 +88,12 @@ final class VNCSession {
     @ObservationIgnored var clickObserver: ((CGPoint) -> Void)?
     /// A mouse button is held (dragging) — the canvas shows its precision loupe.
     @ObservationIgnored private(set) var isButtonHeld = false
+    /// A finger is steering the pointer slowly — the canvas shows its loupe for that too.
+    @ObservationIgnored var aim = AimTracker()
+    /// The floating controls over the canvas, in window coordinates (set by the session screen).
+    @ObservationIgnored var chromeFrame: CGRect = .null
+    /// The pointer is under those controls: they fade and let touches through until it leaves.
+    var pointerUnderChrome = false
 
     @ObservationIgnored private var connection: VNCConnection?
     @ObservationIgnored private var bridge: ConnectionBridge?

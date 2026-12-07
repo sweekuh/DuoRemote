@@ -3,10 +3,12 @@ import Foundation
 
 /// What a touch sequence means, before any coordinate maths. Locations are view points.
 enum TouchIntent: Equatable {
-    /// Trackpad: move the pointer by a finger delta; `speed` (pt/s) drives acceleration.
-    case pointerDelta(CGVector, speed: CGFloat)
-    /// Direct: put the pointer under the finger.
-    case pointerAt(CGPoint)
+    /// Move the pointer by a finger delta; `speed` (pt/s) drives acceleration. `direct` is a
+    /// held drag in direct mode: fine when slow, but never faster than the finger.
+    case pointerDelta(CGVector, speed: CGFloat, direct: Bool = false)
+    /// The finger steering the pointer lifted. Undo its last `undoMoves` pointer moves: a finger
+    /// rolls as it lifts, and that roll shouldn't move the pointer off what the user aimed at.
+    case settle(undoMoves: Int)
     /// Click; `at` is the finger location in direct mode, nil = at the current pointer.
     case click(Button, at: CGPoint?)
     case buttonDown(at: CGPoint?)
@@ -28,8 +30,7 @@ enum TouchIntent: Equatable {
 struct TouchInterpreter {
     struct Thresholds {
         var slop: CGFloat = 8              // pt a finger may wander and still be a tap/hold
-        var tapMaxDuration: TimeInterval = 0.25
-        var holdDuration: TimeInterval = 0.30
+        var holdDuration: TimeInterval = 0.30   // lifting before this is a tap
         var twoFingerTapMaxDuration: TimeInterval = 0.30
         var pinchCommitLogRatio: CGFloat = 0.10
         var scrollCommitDistance: CGFloat = 10
@@ -52,6 +53,7 @@ struct TouchInterpreter {
 
     private var state: State = .idle
     private var velocity = VelocityTracker()
+    private var drift = LiftOffFilter()
 
     var isIdle: Bool { if case .idle = state { true } else { false } }
 
@@ -65,17 +67,18 @@ struct TouchInterpreter {
 
         case let .oneDown(id, start, _, t0):
             if n == 0 {
-                if t - t0 <= thresholds.tapMaxDuration {
-                    out.append(.click(.left, at: mode == .direct ? start : nil))
-                }
+                // Any lift before the hold fires is a tap, however slow.
+                out.append(.click(.left, at: mode == .direct ? start : nil))
                 state = .idle
             } else if n == 1, let p = touches[id] {
                 if p.distance(to: start) > thresholds.slop {
                     state = .oneMoving(id: id, last: p)
                     velocity.reset(p, t)
                     out += oneFingerMove(from: start, to: p, t: t)
+                    drift.add(p, t, moved: mode == .trackpad)
                 } else {
                     state = .oneDown(id: id, start: start, last: p, t0: t0)
+                    drift.add(p, t, moved: false)
                 }
             } else {
                 begin(touches, t)   // a second (or third) finger joined before we committed
@@ -85,22 +88,27 @@ struct TouchInterpreter {
             if n == 1, let p = touches[id] {
                 velocity.add(p, t)
                 out += oneFingerMove(from: last, to: p, t: t)
+                drift.add(p, t, moved: mode == .trackpad)
                 state = .oneMoving(id: id, last: p)
             } else {
-                if mode == .direct { out.append(.panEnded(velocity: n == 0 ? velocity.velocity : .zero)) }
+                if mode == .direct {
+                    out.append(.panEnded(velocity: n == 0 ? velocity.velocity : .zero))
+                } else if touches[id] == nil {
+                    out.append(.settle(undoMoves: drift.movesToUndo(liftTime: t)))
+                }
                 state = n == 0 ? .idle : .finishing
             }
 
         case let .holding(id, last):
             if n == 1, let p = touches[id] {
                 velocity.add(p, t)
-                if mode == .direct {
-                    out.append(.pointerAt(p))
-                } else {
-                    out.append(.pointerDelta(CGVector(dx: p.x - last.x, dy: p.y - last.y), speed: velocity.speed))
-                }
+                out.append(.pointerDelta(CGVector(dx: p.x - last.x, dy: p.y - last.y), speed: velocity.speed,
+                                         direct: mode == .direct))
+                drift.add(p, t, moved: true)
                 state = .holding(id: id, last: p)
             } else {
+                // Release where the finger was aiming, not where it rolled to as it lifted.
+                if touches[id] == nil { out.append(.settle(undoMoves: drift.movesToUndo(liftTime: t))) }
                 out.append(.buttonUp)
                 state = n == 0 ? .idle : .finishing
             }
@@ -193,6 +201,7 @@ struct TouchInterpreter {
         case 1:
             let (id, p) = touches.first!
             state = .oneDown(id: id, start: p, last: p, t0: t)
+            drift.reset(p, t)
         case 2:
             state = .twoDown(ids: Set(touches.keys), c0: centroid(touches), span0: span(touches), t0: t)
         default:
@@ -239,6 +248,46 @@ struct VelocityTracker {
     }
 
     var speed: CGFloat { let v = velocity; return (v.dx * v.dx + v.dy * v.dy).squareRoot() }
+}
+
+/// A finger rolls as it lifts, so the last touch samples slide a few points even when the user
+/// had stopped on the target. Counts the pointer moves made in that last moment so they can be
+/// undone, putting a release (or the next tap) back where the user aimed.
+struct LiftOffFilter {
+    /// The moment before the lift whose movement may be roll.
+    var window: TimeInterval = 0.1
+    /// More travel than this in that moment is a deliberate flick, not roll.
+    var maxRoll: CGFloat = 16
+    /// Just before that, the finger must have been slow (aiming): at most this far in `aimWindow`.
+    var aimWindow: TimeInterval = 0.15
+    var maxAimTravel: CGFloat = 10
+
+    private struct Sample { var p: CGPoint; var t: TimeInterval; var moved: Bool }
+    private var samples: [Sample] = []
+
+    /// The finger touched down.
+    mutating func reset(_ p: CGPoint, _ t: TimeInterval) { samples = [Sample(p: p, t: t, moved: false)] }
+
+    /// A new finger position; `moved` = it moved the pointer (one pointer move per sample).
+    mutating func add(_ p: CGPoint, _ t: TimeInterval, moved: Bool) {
+        samples.append(Sample(p: p, t: t, moved: moved))
+        // Keep the newest sample older than the furthest look-back, so "where was the finger
+        // then" stays answerable while it rests (a still finger sends no samples).
+        let horizon = t - window - aimWindow
+        while samples.count > 2, samples[1].t <= horizon { samples.removeFirst() }
+    }
+
+    /// How many of the latest pointer moves were roll, for a lift at `t`.
+    func movesToUndo(liftTime t: TimeInterval) -> Int {
+        // A touch shorter than the window is a quick flick: nothing to tell apart.
+        guard let first = samples.first, first.t <= t - window, let last = samples.last,
+              let refIndex = samples.lastIndex(where: { $0.t <= t - window }) else { return 0 }
+        let ref = samples[refIndex]
+        let undo = samples[(refIndex + 1)...].filter(\.moved).count
+        guard undo > 0, last.p.distance(to: ref.p) <= maxRoll else { return 0 }
+        let before = samples.last { $0.t <= t - window - aimWindow } ?? first
+        return ref.p.distance(to: before.p) <= maxAimTravel ? undo : 0
+    }
 }
 
 extension CGPoint {
