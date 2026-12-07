@@ -550,6 +550,8 @@ struct HostEditor: View {
     @State private var rememberTouched = false
     @State private var allowOutside: Bool
     @State private var showErrors = false
+    @State private var nearby = NearbyMacs()
+    @State private var pickedOnTailscale = false
 
     init(host: Host?, store: HostStore) {
         self.host = host
@@ -589,9 +591,28 @@ struct HostEditor: View {
         port == nil ? "Port must be between 1 and 65535." : nil
     }
 
+    /// Fills in a Mac found nearby: its Tailscale name if Tailscale reaches it by that name
+    /// (works away from home too), else its .local name.
+    private func pick(_ mac: NearbyMacs.Mac) {
+        guard let local = mac.hostname else { return }
+        hostname = local
+        pickedOnTailscale = false
+        if name.trimmingCharacters(in: .whitespaces).isEmpty { name = mac.name }
+        let short = NearbyMacs.shortName(forLocal: local)
+        let checkPort = port ?? 5900
+        Task {
+            guard case .tailnet = await Tailnet.route(to: short, port: checkPort), hostname == local else { return }
+            hostname = short
+            pickedOnTailscale = true
+        }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
+                if host == nil {
+                    NearbyMacsSection(nearby: nearby, onTailscale: pickedOnTailscale) { mac in pick(mac) }
+                }
                 Section {
                     TextField("Hostname", text: $hostname, prompt: Text("my-mac or 100.x.x.x"))
                         .textInputAutocapitalization(.never)
@@ -609,13 +630,7 @@ struct HostEditor: View {
                 } footer: {
                     Text("With Tailscale, use the MagicDNS name of the Mac (for example my-mac). Turn on MagicDNS in the Tailscale admin console under DNS. An IP address works too.")
                 }
-                if host == nil {
-                    NearbyMacsSection { mac in
-                        guard let found = mac.hostname else { return }
-                        hostname = found
-                        if name.trimmingCharacters(in: .whitespaces).isEmpty { name = mac.name }
-                    }
-                }
+
                 Section("Mac") {
                     TextField("Name", text: $name, prompt: Text(suggestedName.isEmpty ? "Name" : suggestedName))
                     SymbolPicker(selection: $symbol)
@@ -643,6 +658,7 @@ struct HostEditor: View {
                 }
             }
             .navigationTitle(host == nil ? "New Mac" : "Edit Mac")
+            .onDisappear { nearby.stop() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -761,8 +777,10 @@ enum HostNaming {
 
 /// Add Mac: Macs on this network with Screen Sharing on. Looks only when asked.
 private struct NearbyMacsSection: View {
+    let nearby: NearbyMacs
+    /// The name it filled in is the Mac's Tailscale name.
+    let onTailscale: Bool
     let pick: (NearbyMacs.Mac) -> Void
-    @State private var nearby = NearbyMacs()
 
     var body: some View {
         Section {
@@ -771,10 +789,15 @@ private struct NearbyMacsSection: View {
             } else if nearby.blocked {
                 Text("Local network access is off for \(AppInfo.name). Turn it on in Settings → Privacy & Security → Local Network.")
                     .foregroundStyle(.secondary)
+            } else if nearby.failed {
+                Button("Couldn't search this network. Try Again", systemImage: "arrow.clockwise") { nearby.retry() }
             } else if nearby.macs.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Looking for Macs with Screen Sharing on…").foregroundStyle(.secondary)
+                    Text(nearby.quiet
+                         ? "None yet. On the Mac, turn on Screen Sharing (System Settings → General → Sharing), and be on the same Wi-Fi."
+                         : "Looking for Macs with Screen Sharing on…")
+                        .foregroundStyle(.secondary)
                 }
             } else {
                 ForEach(nearby.macs) { mac in
@@ -782,7 +805,8 @@ private struct NearbyMacsSection: View {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(mac.name).foregroundStyle(.primary)
-                                Text(mac.hostname ?? "Looking up its name…").font(.caption).foregroundStyle(.secondary)
+                                Text(mac.hostname.map { mac.guessed ? "\($0) (probably)" : $0 } ?? "Looking up its name…")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }
                         } icon: {
                             Image(systemName: "desktopcomputer")
@@ -795,8 +819,11 @@ private struct NearbyMacsSection: View {
         } header: {
             Text("On this network")
         } footer: {
-            Text("A Mac found here is reached on this network only, not through Tailscale, so its password isn't sent automatically. Away from home, use its Tailscale name.")
+            if onTailscale {
+                Text("Found on Tailscale too, so its Tailscale name is filled in: it works away from home, and a saved password can be sent.")
+            } else {
+                Text("A Mac found here by its .local name is reached on this network only, not through Tailscale, so its password isn't sent automatically. Away from home, use its Tailscale name.")
+            }
         }
-        .onDisappear { nearby.stop() }
     }
 }

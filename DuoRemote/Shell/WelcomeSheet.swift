@@ -97,7 +97,7 @@ struct WelcomeSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 point("**Buttons for pop-ups:** when a dialog appears, a picture of it and its buttons show under the Control switch, in the Mac's order. Tap one to click it on the Mac; that takes control if you were only watching. Tap the picture to zoom to the dialog. It reads English button labels, on this \(AppInfo.device) only, and keeps nothing; turn it off in Settings.")
                 point("**Return** presses the highlighted (blue) button. **esc** presses Cancel.")
-                point("**Password prompts:** tap **Type password** on the pop-up's buttons, or click the password field. Typing is hidden, and iOS Passwords can fill it from the key above the keyboard. Press Return to send it.")
+                point("**Password prompts:** tap **Type Mac password** (Face ID types the saved one) or **Type password** on the pop-up, or click the password field. Typing is hidden, and iOS Passwords can fill it from the key above the keyboard. Press Return to send it.")
                 point("**Tab between buttons:** on the Mac, turn on Keyboard navigation (System Settings → Keyboard). Then **tab** moves between a dialog's buttons and **space** presses the outlined one.")
                 point("**Touch ID prompts:** click **Use Password…** first.")
                 point("**Keychain prompts:** Allow lets that app in this once. Always Allow stops it asking again.")
@@ -109,12 +109,12 @@ struct WelcomeSheet: View {
 
     /// The ••• menu's shortcuts for things that are slow to do by pointing.
     private var shortcutsCard: some View {
-        WelcomeCard(title: "Shortcuts in •••", symbol: "bolt") {
+        WelcomeCard(title: "Shortcuts", symbol: "bolt") {
             VStack(alignment: .leading, spacing: 12) {
-                point("**Type my Mac password:** after Face ID, types this Mac's saved password into the field that's active on the Mac, such as a dialog or the lock screen. It doesn't press Return. Offered only when the password is saved and the Mac is reached through Tailscale.")
-                point("**Dictate:** speak, and each phrase is typed on the Mac once it's final. Your words become text on this \(AppInfo.device); audio isn't kept. It never presses Return.")
-                point("**Open an app…:** opens it on the Mac with Spotlight.")
-                point("**Lock the Mac:** locks it right away (Control-Command-Q).")
+                point("**Type Mac password:** on a Mac password pop-up or the lock screen card, Face ID types this Mac's saved password into it. You then tap the pop-up's button or Return. Offered only for macOS's own password prompts, when the password is saved and the Mac is reached through Tailscale.")
+                point("**Dictate** (the microphone key): speak, and each phrase is typed on the Mac once it's final. Your words become text on this \(AppInfo.device); audio isn't kept. It never presses Return, and stops if a pop-up appears.")
+                point("**••• → Open an app…:** opens it on the Mac with Spotlight.")
+                point("**••• → Lock the Mac:** locks it right away. The lock card then offers its password.")
             }
         }
     }

@@ -25,6 +25,10 @@ nonisolated struct Popup: Equatable, Sendable {
     /// The dialog mentions a password (an admin or keychain prompt), and has a field for it
     /// (a Touch ID prompt asks for Use Password… first).
     let asksForPassword: Bool
+    /// It's macOS asking for this Mac's own password (an admin, keychain or unlock prompt), in
+    /// words macOS uses for those: the saved Mac password may be typed into it. Not an Apple
+    /// Account, server or website prompt.
+    var asksForMacPassword = false
 
     var buttonsRect: CGRect { buttons.reduce(CGRect.null) { $0.union($1.rect) } }
 
@@ -158,7 +162,39 @@ nonisolated enum PopupScout {
             .intersection(CGRect(origin: .zero, size: screen))
         let mentionsPassword = text.contains { $0.text.range(of: "password", options: .caseInsensitive) != nil }
         let touchID = group.contains { $0.label == "Use Password..." }
-        return Popup(buttons: macOrder(group), region: region, asksForPassword: mentionsPassword && !touchID)
+        let asks = mentionsPassword && !touchID
+        return Popup(buttons: macOrder(group), region: region, asksForPassword: asks,
+                     asksForMacPassword: asks && isMacPasswordPrompt(text.map(\.text).joined(separator: " ")))
+    }
+
+    /// How macOS words its own password prompts: "Enter your password to allow this", "…in your
+    /// keychain", "an administrator name and password", "…wants to make changes", "…to unlock".
+    /// Prompts for some other account's password don't count, even when they borrow a phrase.
+    static func isMacPasswordPrompt(_ text: String) -> Bool {
+        let t = text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
+        let mac = ["to allow this", "keychain", "administrator", "wants to make changes", "unlock"]
+        let other = ["apple account", "apple id", "icloud", "server", "website", "internet account", "game center"]
+        return mac.contains { t.contains($0) } && !other.contains { t.contains($0) }
+    }
+
+    /// Whether the text read looks like the Mac's lock screen: its big clock at the top centre, or
+    /// its password field ("Enter Password") low in the centre of an otherwise nearly empty
+    /// screen. nil = can't tell from this part of the screen.
+    static func lockScreen(lines: [Line], area: CGRect, screen: CGSize) -> Bool? {
+        let w = screen.width, h = screen.height
+        let whole = area.width >= 0.95 * w && area.height >= 0.95 * h
+        func centred(_ r: CGRect) -> Bool { abs(r.midX - w / 2) < 0.12 * w }
+        let clock = lines.contains { line in
+            line.text.trimmingCharacters(in: .whitespaces).wholeMatch(of: /\d{1,2}:\d{2}/) != nil
+                && line.rect.height >= 0.06 * h && centred(line.rect) && line.rect.midY < 0.45 * h
+        }
+        let field = lines.contains { line in
+            let t = line.text.trimmingCharacters(in: .whitespaces).lowercased()
+            return (t == "enter password" || t == "touch id or enter password")
+                && centred(line.rect) && line.rect.midY > 0.5 * h
+        }
+        if clock || (field && whole && lines.count <= 12) { return true }
+        return whole ? false : nil
     }
 
     /// Left to right along a row, top to bottom down a stack.
@@ -294,9 +330,11 @@ nonisolated final class UpdateTracker: @unchecked Sendable {
 /// Nothing read is logged or leaves the device.
 nonisolated enum PopupReader {
     struct Result: @unchecked Sendable {
-        let popup: Popup
+        let popup: Popup?
         /// The dialog as it looked, for the card. Kept in memory only, while it's offered.
         let picture: CGImage?
+        /// The Mac's lock screen is showing (nil: this part of the screen can't tell).
+        let locked: Bool?
     }
 
     /// - Parameters:
@@ -334,8 +372,12 @@ nonisolated enum PopupReader {
                 buttons.append(button)
             }
         }
-        guard let popup = PopupScout.popup(buttons: buttons, lines: lines, recent: recent, screen: screen) else { return nil }
-        return Result(popup: popup, picture: copy(of: popup.region, in: image, origin: origin))
+        let area = CGRect(origin: origin, size: CGSize(width: w, height: h))
+        let locked = PopupScout.lockScreen(lines: lines, area: area, screen: screen)
+        guard let popup = PopupScout.popup(buttons: buttons, lines: lines, recent: recent, screen: screen) else {
+            return Result(popup: nil, picture: nil, locked: locked)
+        }
+        return Result(popup: popup, picture: copy(of: popup.region, in: image, origin: origin), locked: locked)
     }
 
     /// A hash of the pixels in `rect` (framebuffer pixels), from an image of the framebuffer at

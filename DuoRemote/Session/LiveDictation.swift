@@ -26,42 +26,67 @@ final class LiveDictation {
     @ObservationIgnored private var input: AsyncStream<AnalyzerInput>.Continuation?
     @ObservationIgnored private var run: Task<Void, Never>?
     @ObservationIgnored private var lastTyped: Character?
+    /// Which start the running listener belongs to: an older one finishing never touches a newer one.
+    @ObservationIgnored private var generation = 0
+    /// The finishing run may still type what was said (Stop), or not (cancel).
+    @ObservationIgnored private var finishingTypes = false
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
-    /// - Parameter type: types one phrase on the Mac. False (observing, disconnected) stops dictation.
+    /// - Parameter type: types one phrase on the Mac. False (observing, a pop-up, disconnected)
+    ///   ends dictation without typing more.
     func start(typing type: @escaping (String) -> Bool) {
         guard !isOn else { return }
         run?.cancel()
+        generation += 1
         state = .starting
         hearing = ""
         lastTyped = nil
-        run = Task { await listen(typing: type) }
+        let current = generation
+        run = Task { await listen(typing: type, generation: current) }
     }
 
     /// Stops listening. What was already said is still typed once it's final.
     func stop() {
-        guard isOn else { return }
-        stopAudio()
-        state = .off
-        hearing = ""
-        let analyzer = self.analyzer
-        self.analyzer = nil
-        if let analyzer {
-            Task { try? await analyzer.finalizeAndFinishThroughEndOfInput() }
-        } else {
-            run?.cancel()
-        }
+        end(typingWhatWasSaid: true)
+    }
+
+    /// Stops listening and drops anything not typed yet (a pop-up appeared, control ended,
+    /// the connection went).
+    func cancel() {
+        end(typingWhatWasSaid: false)
     }
 
     func clearFailure() {
         if case .failed = state { state = .off }
     }
 
-    private func listen(typing type: @escaping (String) -> Bool) async {
+    private func end(typingWhatWasSaid: Bool) {
+        guard isOn else { return }
+        stopAudio()
+        state = .off
+        hearing = ""
+        let analyzer = self.analyzer
+        self.analyzer = nil
+        if typingWhatWasSaid, let analyzer {
+            finishingTypes = true
+            Task { try? await analyzer.finalizeAndFinishThroughEndOfInput() }
+        } else {
+            finishingTypes = false
+            generation += 1
+            run?.cancel()
+            if let analyzer { Task { await analyzer.cancelAndFinishNow() } }
+        }
+    }
+
+    private func listen(typing type: @escaping (String) -> Bool, generation current: Int) async {
+        func live() -> Bool { generation == current }
         guard await AVAudioApplication.requestRecordPermission() else {
-            return fail("Turn on the microphone for \(AppInfo.name) in Settings to dictate.")
+            if live() { fail("Turn on the microphone for \(AppInfo.name) in Settings to dictate.") }
+            return
         }
         guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: .current) else {
-            return fail("Dictation isn't available in your language.")
+            if live() { fail("Dictation isn't available in your language.") }
+            return
         }
         let transcriber = DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
                                                reportingOptions: [.volatileResults, .frequentFinalization],
@@ -71,37 +96,61 @@ final class LiveDictation {
             if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
                 try await request.downloadAndInstall()
             }
-            guard !Task.isCancelled, state == .starting else { return }
+            guard live(), state == .starting else { return }
             guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
-                return fail("Dictation couldn't start.")
+                if live() { fail("Dictation couldn't start.") }
+                return
             }
             let analyzer = SpeechAnalyzer(modules: [transcriber])
             try await analyzer.prepareToAnalyze(in: format)
-            guard !Task.isCancelled, state == .starting else { return }
+            // The audio session can block for a moment: not on the main actor.
+            try await Task.detached(priority: .userInitiated) { try Microphone.activate() }.value
+            guard live(), state == .starting else {
+                if !isOn { Microphone.deactivate() }
+                return
+            }
             let (stream, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
             let engine = AVAudioEngine()
             try Microphone.start(engine, into: format, feeding: continuation)
             self.engine = engine
             self.input = continuation
             self.analyzer = analyzer
+            watchForInterruptions(engine)
             try await analyzer.start(inputSequence: stream)
             // Stopped meanwhile: the loop below still types what was said, then ends.
-            if state == .starting { state = .listening }
+            if live(), state == .starting { state = .listening }
             for try await result in transcriber.results {
+                // Cancelled, or a newer start: nothing more from this run.
+                guard live() else { break }
                 let text = String(result.text.characters)
                 guard result.isFinal else {
                     if isOn { hearing = text }
                     continue
                 }
-                hearing = ""
+                if isOn { hearing = "" }
+                guard isOn || finishingTypes else { break }
                 let phrase = DictationText.phrase(text, after: lastTyped)
                 guard !phrase.isEmpty else { continue }
-                guard type(phrase) else { stop(); break }
+                guard type(phrase) else { cancel(); break }
                 lastTyped = phrase.last
             }
         } catch {
-            if !Task.isCancelled, isOn { fail("Dictation stopped.") }
+            if live(), isOn { fail("Dictation stopped.") }
         }
+    }
+
+    /// A call, Siri, or a change of microphone (AirPods) stops the engine: end cleanly instead
+    /// of showing "Listening" over a dead microphone.
+    private func watchForInterruptions(_ engine: AVAudioEngine) {
+        let centre = NotificationCenter.default
+        observers = [
+            centre.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.stop() }
+            },
+            centre.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.stop() }
+            },
+        ]
     }
 
     private func fail(_ message: String) {
@@ -112,6 +161,8 @@ final class LiveDictation {
     }
 
     private func stopAudio() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
         if let engine {
             engine.stop()
             engine.inputNode.removeTap(onBus: 0)
@@ -119,7 +170,7 @@ final class LiveDictation {
         engine = nil
         input?.finish()
         input = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Task.detached(priority: .utility) { Microphone.deactivate() }
     }
 }
 
@@ -142,11 +193,18 @@ enum DictationText {
 nonisolated private enum Microphone {
     struct Unavailable: Error {}
 
-    static func start(_ engine: AVAudioEngine, into format: AVAudioFormat,
-                      feeding input: AsyncStream<AnalyzerInput>.Continuation) throws {
+    static func activate() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record, mode: .measurement, options: .duckOthers)
         try session.setActive(true, options: .notifyOthersOnDeactivation)
+    }
+
+    static func deactivate() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    static func start(_ engine: AVAudioEngine, into format: AVAudioFormat,
+                      feeding input: AsyncStream<AnalyzerInput>.Continuation) throws {
         let node = engine.inputNode
         let natural = node.outputFormat(forBus: 0)
         guard natural.channelCount > 0, let converter = Converter(from: natural, to: format) else { throw Unavailable() }

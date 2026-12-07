@@ -62,6 +62,11 @@ struct LaptopDeck: View {
                                    on: composeShown) {
                         withAnimation(.snappy) { composeShown.toggle() }
                     }
+                    DeckIconButton(systemImage: session.dictation.isOn ? "mic.fill" : "mic",
+                                   label: session.dictation.isOn ? "Stop dictation" : "Dictate",
+                                   on: session.dictation.isOn) {
+                        session.toggleDictation()
+                    }
                 }
             }
             Spacer(minLength: 0)

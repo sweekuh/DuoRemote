@@ -68,6 +68,16 @@ final class SessionCoordinator {
     @ObservationIgnored private var refusedSaved: Set<UUID> = []
     /// The open connection was checked to go through Tailscale before it started.
     @ObservationIgnored private var activeOverTailscale = false
+    /// Face ID or the typing is under way: a second tap doesn't type it twice.
+    @ObservationIgnored private var typingPassword = false
+
+    /// Where the saved password may be typed: macOS asking for it, nowhere else.
+    enum PasswordTarget {
+        /// A dialog the card is offering, in macOS's own words for its password prompts.
+        case dialog(Popup)
+        /// The Mac's lock screen.
+        case lockScreen
+    }
 
     init(store: HostStore) {
         self.store = store
@@ -137,36 +147,66 @@ final class SessionCoordinator {
         active = nil
         activeHost = nil
         activeOverTailscale = false
-        canTypeSavedPassword = false
+        setCanTypeSavedPassword(false)
         updateIdleTimer()
     }
 
     // MARK: Typing the saved password
 
-    /// Types this Mac's saved password into whatever has focus on the Mac (a dialog's password
-    /// field, the lock screen), once Face ID or the passcode confirms it's the owner. Only over
-    /// Tailscale; never presses Return. The password is read from the Keychain for this and not kept.
+    /// Types this Mac's saved password where macOS asks for it (a password dialog the card
+    /// offers, or the lock screen), once Face ID or the passcode confirms it's the owner. Only
+    /// over Tailscale, only while that dialog or the lock screen is still showing; never presses
+    /// Return. The password is read from the Keychain for this and not kept.
     @discardableResult
-    func typeSavedPassword() async -> Bool {
-        guard canTypeSavedPassword, let session = active, let host = activeHost, session.status == .connected else { return false }
+    func typeSavedPassword(into target: PasswordTarget) async -> Bool {
+        guard !typingPassword else { return false }
+        typingPassword = true
+        defer { typingPassword = false }
+        guard canTypeSavedPassword, let session = active, let host = activeHost, session.status == .connected,
+              stillShowing(target, in: session) else { return false }
+        if case .lockScreen = target {
+            if !session.canSendInput { session.requestControl() }
+            session.wakeForTyping()   // the display wakes while Face ID runs
+        }
         let context = LAContext()
         let confirmed = (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
                                                            localizedReason: "Type your password on \u{201C}\(host.name)\u{201D}")) ?? false
         guard confirmed, canTypeSavedPassword, active === session, activeHost?.id == host.id, session.status == .connected,
+              stillShowing(target, in: session),
               let password = (try? await store.keychain.password(forHostID: host.id)) ?? nil, !password.isEmpty,
-              active === session else { return false }
+              canTypeSavedPassword, active === session, stillShowing(target, in: session) else {
+            if active === session { session.showToast("Not typed", symbol: "xmark.circle") }
+            return false
+        }
         if !session.canSendInput { session.requestControl() }
-        guard session.typeRaw(password) else { return false }
-        session.notePasswordTyped()
+        guard session.typeRaw(password) else {
+            session.showToast("Not typed", symbol: "xmark.circle")
+            return false
+        }
+        if case .lockScreen = target { session.notePasswordTyped(onLockScreen: true) } else { session.notePasswordTyped() }
         return true
     }
 
+    private func stillShowing(_ target: PasswordTarget, in session: VNCSession) -> Bool {
+        switch target {
+        case .dialog(let popup): popup.asksForMacPassword && session.popupStillShown(popup)
+        case .lockScreen: session.macLocked
+        }
+    }
+
+    private func setCanTypeSavedPassword(_ value: Bool) {
+        canTypeSavedPassword = value
+        active?.savedPasswordTypable = value
+    }
+
     private func checkSavedPassword() {
-        guard let host = activeHost, activeOverTailscale else { canTypeSavedPassword = false; return }
+        // Never carried over from another Mac while this one is checked.
+        setCanTypeSavedPassword(false)
+        guard let host = activeHost, activeOverTailscale else { return }
         Task {
             let saved = (try? await store.keychain.hasPassword(forHostID: host.id)) ?? false
             guard activeHost?.id == host.id else { return }
-            canTypeSavedPassword = saved && activeOverTailscale
+            setCanTypeSavedPassword(saved && activeOverTailscale)
         }
     }
 
@@ -386,8 +426,8 @@ final class SessionCoordinator {
         credentialPrompt = nil
         activeHost = Host(name: "Demo", hostname: "demo", username: "")
         activeOverTailscale = false
-        canTypeSavedPassword = false
         active = .demo()
+        setCanTypeSavedPassword(false)
         updateIdleTimer()
     }
 }

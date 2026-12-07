@@ -173,6 +173,8 @@ struct SessionScreen: View {
                 withAnimation(.snappy) { barCollapsed = false; composeShown = true }
             }
             .task { await session.watchForPopups() }
+            // The microphone is never left on behind another screen.
+            .onDisappear { session.dictation.cancel() }
             .task(id: passwordSentID) {
                 guard passwordSentID != nil else { return }
                 try? await Task.sleep(for: .seconds(5))
@@ -340,6 +342,7 @@ private struct SessionBar: View {
                     HStack(spacing: 8) {
                         KeyBarModifierKeys(session: session)
                         KeyBarKeyboardToggle(shown: $keyboardShown)
+                        KeyBarDictationToggle(session: session)
                     }
                     .padding(8)
                 }
@@ -525,6 +528,15 @@ private struct PopupCard: View {
     let session: VNCSession
     let coordinator: SessionCoordinator
     let popup: Popup
+    /// Room under the Control switch: the card never runs onto the keys or the fold.
+    let room: CGSize
+
+    private var defaultButton: PopupButton? { popup.buttons.first(where: \.isDefault) }
+
+    /// The picture shrinks to leave the buttons room, sits beside them when the space is wider
+    /// than tall, and goes when there's too little room either way.
+    private var pictureHeight: CGFloat { min(170, room.height - 250) }
+    private var pictureBeside: Bool { pictureHeight < 80 && room.width >= 400 && room.height >= 170 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -539,72 +551,21 @@ private struct PopupCard: View {
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
                 .font(.footnote.weight(.semibold))
-                .frame(width: 44, height: 32)
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
             }
+            .padding(.vertical, -6)
 
-            // What's being asked, as the Mac shows it, so nobody answers blind. Tap to zoom to it.
-            if let picture = session.popupPicture {
-                Button {
-                    withAnimation(.snappy) { session.showPopup() }
-                } label: {
-                    Image(uiImage: picture)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: 170)
-                        .clipShape(.rect(cornerRadius: 12))
+            if pictureBeside {
+                HStack(alignment: .top, spacing: 10) {
+                    picture(maxHeight: min(170, room.height - 70))
+                        .frame(maxWidth: room.width * 0.38)
+                    controls
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Picture of the pop-up")
-                .accessibilityHint("Zooms the Mac's screen to it")
+            } else {
+                if pictureHeight >= 80 { picture(maxHeight: pictureHeight) }
+                controls
             }
-
-            if let detail {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Group {
-                if popup.asksForPassword, coordinator.canTypeSavedPassword {
-                    HStack(spacing: 8) {
-                        Button {
-                            Task { await coordinator.typeSavedPassword() }
-                        } label: {
-                            Label("Type Mac password", systemImage: "faceid").frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.glass)
-                        .accessibilityHint("After Face ID, types this Mac's saved password into the dialog. It isn't sent until you tap its button.")
-                        Button("Type it myself", systemImage: "keyboard") { session.requestPasswordEntry() }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.glass)
-                    }
-                } else if popup.asksForPassword {
-                    Button {
-                        session.requestPasswordEntry()
-                    } label: {
-                        Label("Type password", systemImage: "key.fill").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glass)
-                    .accessibilityHint("Opens hidden typing for the Mac's password")
-                }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { chips(fill: false) }
-                    VStack(spacing: 8) { chips(fill: true) }
-                }
-                if session.popupNote == .stillOpen, popup.buttons.contains(where: \.isDefault) {
-                    Button {
-                        session.pressReturnForPopup()
-                    } label: {
-                        Label("Press Return", systemImage: "return").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glass)
-                    .accessibilityHint("Presses the highlighted button with the keyboard instead")
-                }
-            }
-            .controlSize(.large)
-            .disabled(session.popupChecking)
         }
         .padding(.leading, 12)
         .padding([.trailing, .vertical], 8)
@@ -613,7 +574,10 @@ private struct PopupCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Pop-up on the Mac")
         .sensoryFeedback(.impact(weight: .light), trigger: popup.buttons.map(\.label))
-        .sensoryFeedback(.warning, trigger: session.popupNote) { _, new in new == .stillOpen || new == .passwordRefused }
+        .sensoryFeedback(.warning, trigger: session.popupNote) { _, new in
+            if case .passwordRefused = new { return true }
+            return new == .stillOpen
+        }
         .onAppear { announce() }
         .onChange(of: popup.buttons.map(\.label)) { _, _ in announce() }
         .onChange(of: session.popupNote) { _, note in
@@ -621,11 +585,89 @@ private struct PopupCard: View {
         }
     }
 
+    // What's being asked, as the Mac shows it, so nobody answers blind. Tap to zoom to it.
+    private func picture(maxHeight: CGFloat) -> some View {
+        Group {
+            if let picture = session.popupPicture {
+                Button {
+                    withAnimation(.snappy) { session.showPopup() }
+                } label: {
+                    Image(uiImage: picture)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: maxHeight)
+                        .clipShape(.rect(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Picture of the pop-up")
+                .accessibilityHint("Zooms the Mac's screen to it")
+            }
+        }
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Group {
+                passwordRow
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { chips(fill: false) }
+                    VStack(spacing: 8) { chips(fill: true) }
+                }
+                if session.popupNote == .stillOpen, let defaultButton {
+                    Button {
+                        session.pressReturnForPopup()
+                    } label: {
+                        Label("Press Return · \(defaultButton.label)", systemImage: "return").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass)
+                    .accessibilityHint("Presses \(defaultButton.label), the highlighted button, with the keyboard instead")
+                }
+            }
+            .controlSize(.large)
+            .disabled(session.popupChecking)
+        }
+    }
+
+    /// The saved password is offered only where macOS asks for this Mac's own password, and
+    /// not again once the Mac refused it.
+    @ViewBuilder private var passwordRow: some View {
+        let savedRefused = session.popupNote == .passwordRefused(saved: true)
+        if popup.asksForMacPassword, coordinator.canTypeSavedPassword, !savedRefused {
+            HStack(spacing: 8) {
+                Button {
+                    Task { await coordinator.typeSavedPassword(into: .dialog(popup)) }
+                } label: {
+                    Label("Type Mac password", systemImage: "faceid").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glass)
+                .accessibilityHint("After Face ID, types this Mac's saved password into the dialog. It isn't sent until you tap its button.")
+                Button("Type it myself", systemImage: "keyboard") { session.requestPasswordEntry() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+            }
+        } else if popup.asksForPassword {
+            Button {
+                session.requestPasswordEntry()
+            } label: {
+                Label("Type password", systemImage: "key.fill").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glass)
+            .accessibilityHint("Opens hidden typing for the password")
+        }
+    }
+
     private var headline: String {
         if session.popupChecking { return "Checking the Mac's screen…" }
         switch session.popupNote {
         case .stillOpen: return "Still open after the click"
-        case .passwordRefused: return "The Mac didn't take that password"
+        case .passwordRefused: return "Still asking for the password"
         case .passwordTyped: return "Password typed"
         case nil: return "Pop-up on the Mac"
         }
@@ -642,9 +684,10 @@ private struct PopupCard: View {
     private var detail: String? {
         switch session.popupNote {
         case .stillOpen: "Some Mac dialogs ignore remote clicks. Try Return; if it stays open, it needs someone at the Mac."
-        case .passwordRefused: "Hidden typing is open again. Check Caps Lock, then type it once more."
+        case .passwordRefused(saved: true): "The saved password didn't work. Type it yourself, then update it in Edit Mac."
+        case .passwordRefused(saved: false): "It may have been wrong or empty, or the Mac is asking a second time. Hidden typing is open; check Caps Lock."
         case .passwordTyped:
-            if let next = popup.buttons.first(where: \.isDefault) { "Now tap \(next.label) to send it." } else { "Now tap the button that continues." }
+            if let defaultButton { "Now tap \(defaultButton.label) to send it." } else { "Now tap the button that continues." }
         case nil: nil
         }
     }
@@ -669,17 +712,92 @@ private struct PopupCard: View {
     }
 }
 
-/// A short confirmation under the Control switch: a clicked dialog went away, or the saved
-/// password was typed.
-private struct DoneBadge: View {
-    let text: String
+/// The Mac is locked: its password, typed with Face ID, then Return.
+private struct LockCard: View {
+    let session: VNCSession
+    let coordinator: SessionCoordinator
+
     var body: some View {
-        Label(text, systemImage: "checkmark.circle.fill")
-            .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 14)
-            .frame(minHeight: 36)
-            .glassEffect(.regular, in: .capsule)
-            .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Label(session.lockPasswordTyped ? "Password typed" : "Mac is locked",
+                      systemImage: session.lockPasswordTyped ? "checkmark.circle" : "lock.fill")
+                    .font(.footnote.weight(.semibold))
+                Spacer(minLength: 4)
+                Button("Hide", systemImage: "xmark") { withAnimation(.snappy) { session.closeLockCard() } }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .font(.footnote.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .padding(.vertical, -6)
+            Group {
+                if session.lockPasswordTyped {
+                    Button {
+                        session.pressReturnOnLockScreen()
+                    } label: {
+                        Label("Press Return to unlock", systemImage: "return").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                } else if coordinator.canTypeSavedPassword {
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await coordinator.typeSavedPassword(into: .lockScreen) }
+                        } label: {
+                            Label("Type Mac password", systemImage: "faceid").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glass)
+                        .accessibilityHint("After Face ID, types this Mac's saved password on its lock screen. Return is up to you.")
+                        Button("Type it myself", systemImage: "keyboard") { session.requestPasswordEntry() }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.glass)
+                    }
+                } else {
+                    Button {
+                        session.requestPasswordEntry()
+                    } label: {
+                        Label("Type password", systemImage: "key.fill").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass)
+                }
+            }
+            .controlSize(.large)
+        }
+        .padding(.leading, 12)
+        .padding([.trailing, .vertical], 8)
+        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .accessibilityElement(children: .contain)
+        .onAppear { AccessibilityNotification.Announcement("The Mac is locked").post() }
+    }
+}
+
+/// A short note under the Control switch: a clicked dialog went away, the saved password was
+/// typed (with Return to send it), Spotlight didn't open…
+private struct ToastView: View {
+    let session: VNCSession
+    let toast: VNCSession.Toast
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Label(toast.text, systemImage: toast.symbol)
+                .font(.subheadline.weight(.semibold))
+            if toast.offersReturn {
+                Button {
+                    session.pressReturnAfterTyping()
+                } label: {
+                    Label("Press Return", systemImage: "return")
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, toast.offersReturn ? 6 : 0)
+        .frame(minHeight: 36)
+        .glassEffect(.regular, in: .capsule)
+        .onAppear { AccessibilityNotification.Announcement(toast.text).post() }
     }
 }
 
@@ -789,17 +907,8 @@ private struct FloatingChrome: View {
     @State private var noticeShown = false
     /// Connected, but no frame for a while.
     @State private var screenStalled = false
-    /// A clicked dialog just went away, or the saved password was typed.
-    @State private var badge: String?
 
     private var waitingForScreen: Bool { session.status == .connected && !session.gate.hasFreshFrame }
-
-    private func show(_ text: String, for duration: Duration) async {
-        badge = text
-        try? await Task.sleep(for: duration)
-        guard !Task.isCancelled, badge == text else { return }
-        badge = nil
-    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -824,12 +933,19 @@ private struct FloatingChrome: View {
                         .animation(.easeOut(duration: 0.15), value: session.pointerUnderChrome)
                         // The card stays put and tappable wherever the pointer goes, and nothing
                         // is inserted above it, so a chip never moves under a finger.
+                        let cardWidth = min(420, max(region.width - 24, 0))
                         if let popup = session.popup {
-                            PopupCard(session: session, coordinator: coordinator, popup: popup)
-                                .frame(maxWidth: min(420, max(region.width - 24, 0)), alignment: .leading)
+                            PopupCard(session: session, coordinator: coordinator, popup: popup,
+                                      room: CGSize(width: cardWidth, height: region.height - 12 - 52 - 8 - 12))
+                                .frame(maxWidth: cardWidth, alignment: .leading)
                                 .transition(.move(edge: .top).combined(with: .opacity))
-                        } else if let badge {
-                            DoneBadge(text: badge)
+                        } else if session.macLocked {
+                            LockCard(session: session, coordinator: coordinator)
+                                .frame(maxWidth: min(360, cardWidth), alignment: .leading)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+                        if let toast = session.toast {
+                            ToastView(session: session, toast: toast)
                                 .transition(.scale.combined(with: .opacity))
                         }
                         if session.dictation.state != .off {
@@ -843,7 +959,8 @@ private struct FloatingChrome: View {
                         }
                     }
                     .animation(.snappy, value: session.popup)
-                    .animation(.snappy, value: badge)
+                    .animation(.snappy, value: session.macLocked)
+                    .animation(.snappy, value: session.toast)
                     .animation(.snappy, value: session.dictation.state)
                     .padding([.top, .leading], 12)
                     .frame(width: region.width, height: region.height, alignment: .topLeading)
@@ -880,14 +997,11 @@ private struct FloatingChrome: View {
             withAnimation(.snappy) { noticeShown = false }
         }
         .sensoryFeedback(.warning, trigger: noticeID)
-        .task(id: session.answered) {
-            guard session.answered > 0 else { return }
-            await show("Answered", for: .seconds(1.5))
-        }
-        .task(id: session.passwordsTyped) {
-            // A dialog's card says this itself.
-            guard session.passwordsTyped > 0, session.popup == nil else { return }
-            await show("Password typed · press Return to send it", for: .seconds(3))
+        .task(id: session.toast?.id) {
+            guard let toast = session.toast else { return }
+            try? await Task.sleep(for: .seconds(toast.offersReturn ? 8 : 2.5))
+            guard !Task.isCancelled else { return }
+            session.dismissToast(toast)
         }
         .sensoryFeedback(.success, trigger: session.answered)
         .sensoryFeedback(.success, trigger: session.passwordsTyped)
@@ -1000,6 +1114,8 @@ enum FailureText {
             "This Mac isn't reached through Tailscale, so your saved password wasn't sent. Turn on Tailscale, then tap Try Again."
         case .tailscaleOff:
             "Tailscale isn't connected on this \(device), so your password wasn't sent. Turn on Tailscale, then tap Try Again. Not using Tailscale? In Edit Mac, use the Mac's local name (ending in .local) or its IP address."
+        case .notFound(let name) where name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")).hasSuffix(".local"):
+            "Nothing on this network answers to “\(name)”, so nothing was sent. A .local name works only on the Mac's own Wi-Fi. Away from it, use the Mac's Tailscale name in Edit Mac."
         case .notFound(let name):
             "Nothing answers to “\(name)”, so nothing was sent. Turn on Tailscale on this \(device), or check the name in Edit Mac."
         case .insecureAuthentication:

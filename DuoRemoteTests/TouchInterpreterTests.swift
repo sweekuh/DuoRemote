@@ -606,6 +606,40 @@ struct PopupScoutTests {
         let p = PopupScout.popup(buttons: [button("Cancel", x: 400), button("OK", x: 600, isDefault: true)],
                                  lines: lines, recent: nil, screen: screen)
         #expect(p?.asksForPassword == true)
+        #expect(p?.asksForMacPassword == true)
+    }
+
+    @Test func onlyMacosOwnPromptsGetTheMacPassword() {
+        #expect(PopupScout.isMacPasswordPrompt("Installer is trying to install new software. Enter your password to allow this."))
+        #expect(PopupScout.isMacPasswordPrompt("codesign wants to access key \u{201C}dev\u{201D} in your keychain. To allow this, enter the \u{201C}login\u{201D} keychain password."))
+        #expect(PopupScout.isMacPasswordPrompt("System Settings wants to make changes. Enter your password to allow this."))
+        #expect(PopupScout.isMacPasswordPrompt("Enter an administrator\u{2019}s name and password"))
+        #expect(!PopupScout.isMacPasswordPrompt("Enter the password for your Apple Account \u{201C}me@example.com\u{201D}"))
+        #expect(!PopupScout.isMacPasswordPrompt("Enter your name and password for the server \u{201C}nas\u{201D}."))
+        #expect(!PopupScout.isMacPasswordPrompt("iCloud needs your password to allow this"))
+        #expect(!PopupScout.isMacPasswordPrompt("The Wi-Fi network \u{201C}Home\u{201D} requires a WPA2 password."))
+        let lines = [PopupScout.Line(text: "Enter the password for your Apple Account.", rect: CGRect(x: 380, y: 420, width: 400, height: 26))]
+        let p = PopupScout.popup(buttons: [button("Cancel", x: 400), button("Continue", x: 600, isDefault: true)],
+                                 lines: lines, recent: nil, screen: screen)
+        #expect(p?.asksForPassword == true)
+        #expect(p?.asksForMacPassword == false)
+    }
+
+    @Test func theLockScreenIsRecognised() {
+        let whole = CGRect(origin: .zero, size: screen)
+        let clock = PopupScout.Line(text: "9:41", rect: CGRect(x: 1290, y: 260, width: 300, height: 180))
+        let field = PopupScout.Line(text: "Enter Password", rect: CGRect(x: 1340, y: 1400, width: 200, height: 30))
+        let name = PopupScout.Line(text: "Zach", rect: CGRect(x: 1400, y: 1340, width: 80, height: 30))
+        #expect(PopupScout.lockScreen(lines: [clock], area: whole, screen: screen) == true)
+        #expect(PopupScout.lockScreen(lines: [name, field], area: whole, screen: screen) == true)
+        // Part of the screen: can't tell from a field alone.
+        #expect(PopupScout.lockScreen(lines: [field], area: CGRect(x: 1200, y: 1300, width: 500, height: 200), screen: screen) == nil)
+        // A busy page with a login field isn't the lock screen.
+        let page = (0..<20).map { PopupScout.Line(text: "Line \($0) of a web page", rect: CGRect(x: 200, y: 100 + CGFloat($0) * 60, width: 600, height: 30)) }
+        #expect(PopupScout.lockScreen(lines: page + [field], area: whole, screen: screen) == false)
+        // A small clock in the menu bar isn't its big clock.
+        let menuClock = PopupScout.Line(text: "9:41", rect: CGRect(x: 2700, y: 10, width: 60, height: 28))
+        #expect(PopupScout.lockScreen(lines: [menuClock], area: whole, screen: screen) == false)
     }
 
     @Test func theSameDialogReadAgainIsTheSame() {
@@ -763,6 +797,18 @@ struct PopupSessionTests {
         #expect(s.popup == nil)
         #expect(s.popupNote == nil)
         #expect(s.answered == 1)
+        #expect(s.toast?.text == "Answered")
+    }
+
+    @Test func aDialogThatLostFocusIsCheckedBeforeTyping() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        let popup = try #require(s.popup)
+        #expect(s.popupStillShown(popup))
+        let allow = popup.buttons[1]
+        paint(CGRect(x: allow.faceRect.minX + 2, y: allow.faceRect.minY + 2, width: 4, height: 4), in: s)
+        #expect(!s.popupStillShown(popup))
+        #expect(s.popupChecking)
     }
 
     @Test func aDismissedDialogStaysDismissed() async {
@@ -825,10 +871,52 @@ struct ShortcutTests {
         #expect(!s.canSendInput)
         #expect(s.lockMac())
         #expect(s.canSendInput)
+        #expect(s.macLocked)
+        // Nothing is typed blind into the lock screen.
+        #expect(await s.openApp(named: "Safari") == false)
+        #expect(s.toast?.text == "Unlock the Mac first")
+        s.closeLockCard()
         s.observe()
         #expect(await s.openApp(named: "Safari"))
         #expect(s.canSendInput)
         #expect(await s.openApp(named: " \n") == false)
+    }
+
+    @Test func openAppWontTypeIntoAPopUp() async {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        #expect(s.popup != nil)
+        #expect(await s.openApp(named: "Safari") == false)
+        #expect(s.toast?.text == "Answer the pop-up first")
+    }
+
+    @Test func theLockCardTypesThenOffersReturn() {
+        let s = VNCSession.demo()
+        s.lockMac()
+        s.notePasswordTyped(onLockScreen: true)
+        #expect(s.lockPasswordTyped)
+        #expect(s.toast == nil)
+        s.pressReturnOnLockScreen()
+        #expect(!s.lockPasswordTyped)
+        s.closeLockCard()
+        #expect(!s.macLocked)
+    }
+
+    @Test func aLatchedModifierIsntSpentOnAPopUpButton() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        s.modifiers.tap(.command)
+        let allow = try #require(s.popup?.buttons.last)
+        #expect(s.answer(allow))
+        #expect(s.modifiers.mode(of: .command) == .latched)
+    }
+
+    @Test func macNamesForNearbyMacs() {
+        #expect(NearbyMacs.localHostname(forName: "Zach\u{2019}s Mac mini") == "Zachs-Mac-mini.local")
+        #expect(NearbyMacs.localHostname(forName: "Studio  Mac") == "Studio-Mac.local")
+        #expect(NearbyMacs.localHostname(forName: "Caf\u{E9}") == "Cafe.local")
+        #expect(NearbyMacs.localHostname(forName: "\u{1F600}") == "")
+        #expect(NearbyMacs.shortName(forLocal: "Studio-Mac.local.") == "studio-mac")
     }
 
     @Test func savedPasswordTypingNeedsTailscaleAndASavedPassword() async {
@@ -837,14 +925,16 @@ struct ShortcutTests {
         let c = SessionCoordinator(store: HostStore(fileURL: url))
         c.openDemo()
         #expect(!c.canTypeSavedPassword)
-        #expect(await c.typeSavedPassword() == false)
+        #expect(c.active?.savedPasswordTypable == false)
+        #expect(await c.typeSavedPassword(into: .lockScreen) == false)
     }
 
-    @Test func aTypedPasswordWithoutADialogIsNotedForTheBadge() {
+    @Test func aTypedPasswordWithoutADialogOffersReturn() {
         let s = VNCSession.demo()
         s.notePasswordTyped()
         #expect(s.passwordsTyped == 1)
         #expect(s.popupNote == nil)
+        #expect(s.toast?.offersReturn == true)
     }
 
     @Test func goingBackToObservingStopsDictation() {

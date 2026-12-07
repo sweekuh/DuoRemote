@@ -63,6 +63,7 @@ struct KeyBar<Accessory: View>: View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
                 KeyBarKeyboardToggle(shown: $keyboardShown)
+                KeyBarDictationToggle(session: session)
                 accessory
             }
         }
@@ -157,6 +158,27 @@ struct KeyBarKeyboardToggle: View {
         .buttonStyle(.plain)
         .sensoryFeedback(.impact(weight: .light), trigger: haptic)
         .accessibilityLabel(shown ? "Hide keyboard" : "Show keyboard")
+    }
+}
+
+/// Dictate: speak, and each phrase is typed on the Mac. Tap again, or Stop in its bar, to stop.
+struct KeyBarDictationToggle: View {
+    let session: VNCSession
+
+    var body: some View {
+        let on = session.dictation.isOn
+        Button {
+            session.toggleDictation()
+        } label: {
+            KeyCap(label: Image(systemName: on ? "mic.fill" : "mic")
+                        .font(.title2)
+                        .frame(minWidth: 52, minHeight: 44),
+                   state: on ? .latched : .off, accent: .nav)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .sensoryFeedback(.impact(weight: .light), trigger: on)
+        .accessibilityLabel(on ? "Stop dictation" : "Dictate")
     }
 }
 

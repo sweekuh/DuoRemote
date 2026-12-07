@@ -10,9 +10,9 @@ struct SessionMenu: View {
     @State private var showCopyIntro = false
     @State private var continueToCopy = false
     @AppStorage("hasSeenCopyTextIntro") private var hasSeenCopyIntro = false
-    @AppStorage("autoCompose") private var autoCompose = true
     @State private var showPopupHelp = false
     @State private var showOpenApp = false
+    @State private var confirmDisconnect = false
 
     private func openCopyText() {
         if let img = session.visibleSnapshot() { liveText = LiveTextImage(image: img) }
@@ -20,26 +20,17 @@ struct SessionMenu: View {
 
     var body: some View {
         Menu {
+            // The Mac's own actions first, nearest the thumb. Typing the saved password lives on
+            // the pop-up and lock cards, where macOS is asking for it.
+            Section {
+                Button("Open an app…", systemImage: "magnifyingglass") { showOpenApp = true }
+                Button("Lock the Mac", systemImage: "lock") { session.lockMac() }
+            }
             Picker("When I touch the screen", selection: $session.inputMode) {
                 Label("Move the pointer", systemImage: "rectangle.and.hand.point.up.left").tag(InputMode.trackpad)
                 Label("Click where I touch", systemImage: "hand.tap").tag(InputMode.direct)
             }
             .pickerStyle(.menu)
-            Toggle(isOn: $autoCompose) {
-                Label("Text box on click into text", systemImage: "character.cursor.ibeam")
-            }
-            Section {
-                if coordinator.canTypeSavedPassword {
-                    Button("Type my Mac password", systemImage: "faceid") {
-                        Task { await coordinator.typeSavedPassword() }
-                    }
-                }
-                Button(session.dictation.isOn ? "Stop dictation" : "Dictate", systemImage: session.dictation.isOn ? "mic.slash" : "mic") {
-                    session.toggleDictation()
-                }
-                Button("Open an app…", systemImage: "magnifyingglass") { showOpenApp = true }
-                Button("Lock the Mac", systemImage: "lock") { session.lockMac() }
-            }
             Section {
                 Button("Actual pixels", systemImage: "1.magnifyingglass") { session.zoomToActualPixels() }
             }
@@ -54,7 +45,7 @@ struct SessionMenu: View {
                 Button("Connection log", systemImage: "list.bullet.rectangle") { showLog = true }
             }
             Section {
-                Button("Disconnect", systemImage: "xmark", role: .destructive) { coordinator.disconnect() }
+                Button("Disconnect", systemImage: "xmark", role: .destructive) { confirmDisconnect = true }
             }
         } label: {
             Label("Session", systemImage: "ellipsis")
@@ -66,6 +57,7 @@ struct SessionMenu: View {
         .sheet(isPresented: $showPopupHelp) { WelcomeSheet(startAt: .popUps) { showPopupHelp = false } }
         .sheet(isPresented: $showScrollSpeed) { ScrollSpeedSheet(session: session, coordinator: coordinator) }
         .sheet(isPresented: $showOpenApp) { OpenAppSheet(session: session) }
+        .disconnectConfirmation(isPresented: $confirmDisconnect, coordinator: coordinator)
         .fullScreenCover(item: $liveText) { LiveTextSheet(image: $0.image) }
         #if DEBUG
         .task {
@@ -172,7 +164,7 @@ struct OpenAppSheet: View {
     /// Newline-separated, most recent first.
     @AppStorage("recentApps") private var recentApps = ""
 
-    private static let suggestions = ["System Settings", "Activity Monitor", "Terminal", "Safari", "Finder"]
+    private static let suggestions = ["Messages", "Mail", "Safari", "System Settings", "Finder"]
     private var recents: [String] { recentApps.split(separator: "\n").map(String.init) }
 
     var body: some View {

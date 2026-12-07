@@ -57,7 +57,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Controls")
                 } footer: {
-                    Text("Natural scrolling moves content with your finger. Changes apply to the next connection.")
+                    Text("Natural scrolling moves content with your finger. Scrolling changes apply to the next connection; the switches apply right away.")
                 }
 
                 Section("Privacy") {
