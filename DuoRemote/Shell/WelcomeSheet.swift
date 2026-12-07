@@ -14,6 +14,7 @@ struct WelcomeSheet: View {
                 header
                 setupCard
                 popUpsCard.id(Section.popUps)
+                shortcutsCard
                 gesturesCard
                 securityCard
                 Text("Independent project, not affiliated with, sponsored or endorsed by Apple Inc. or Tailscale Inc. Apple, iPhone, iPad, Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other countries and regions. Tailscale is a trademark of Tailscale Inc. Based on DuoRemote (MIT licence). Provided as-is, with no warranty. Use at your own risk, and only with computers you own or are authorised to access.")
@@ -106,6 +107,18 @@ struct WelcomeSheet: View {
         }
     }
 
+    /// The ••• menu's shortcuts for things that are slow to do by pointing.
+    private var shortcutsCard: some View {
+        WelcomeCard(title: "Shortcuts in •••", symbol: "bolt") {
+            VStack(alignment: .leading, spacing: 12) {
+                point("**Type my Mac password:** after Face ID, types this Mac's saved password into the field that's active on the Mac, such as a dialog or the lock screen. It doesn't press Return. Offered only when the password is saved and the Mac is reached through Tailscale.")
+                point("**Dictate:** speak, and each phrase is typed on the Mac once it's final. Your words become text on this \(AppInfo.device); audio isn't kept. It never presses Return.")
+                point("**Open an app…:** opens it on the Mac with Spotlight.")
+                point("**Lock the Mac:** locks it right away (Control-Command-Q).")
+            }
+        }
+    }
+
     private var gesturesCard: some View {
         WelcomeCard(title: "Gestures", symbol: "hand.tap") {
             VStack(alignment: .leading, spacing: 12) {
@@ -171,7 +184,7 @@ struct WelcomeSheet: View {
                 point("macOS Screen Sharing doesn't encrypt what's on your screen or what you type, beyond the sign-in. Use Tailscale or a network you trust.")
                 point("The app can't verify the identity of the Mac it connects to. If you connect outside Tailscale, a fake server on that network could capture the password.")
                 point("So a saved password is sent only when your Mac is reached through Tailscale. Anywhere else, the app asks first.")
-                point("A password is kept only if you turn on Remember password, and then only in the Keychain on this \(AppInfo.device).")
+                point("A password is kept only if you turn on Remember password, and then only in the Keychain on this \(AppInfo.device). Typing it on the Mac needs Face ID or your passcode each time.")
                 point("No accounts, no analytics, no servers.")
             }
         }

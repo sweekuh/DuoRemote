@@ -796,3 +796,60 @@ struct PopupSessionTests {
         #expect(s.popup == nil)
     }
 }
+
+/// The ••• shortcuts: dictation, Open an App, Lock, nearby Macs, typing the saved password.
+@MainActor
+struct ShortcutTests {
+    @Test func dictatedPhrasesAreSpacedAndNeverPressReturn() {
+        #expect(DictationText.phrase("Hello there.", after: nil) == "Hello there.")
+        #expect(DictationText.phrase("How are you?", after: ".") == " How are you?")
+        #expect(DictationText.phrase(" new\nline ", after: " ") == "new line")
+        #expect(DictationText.phrase(", then", after: "s") == ", then")
+        #expect(DictationText.phrase("\n", after: "a") == "")
+        let typed = DictationText.phrase("one\r\ntwo\u{2029}three\u{85}four", after: nil)
+        #expect(typed == "one two three four")
+    }
+
+    @Test func spotlightGetsOneTrimmedLine() {
+        #expect(SpotlightText.query("  Activity\nMonitor \n") == "Activity Monitor")
+        #expect(SpotlightText.query("\n\t ") == "")
+    }
+
+    @Test func bonjourTargetsBecomeHostnames() {
+        #expect(NearbyMacs.hostname(fromTarget: "Studio-Mac.local.") == "Studio-Mac.local")
+        #expect(NearbyMacs.hostname(fromTarget: ".") == "")
+    }
+
+    @Test func lockAndOpenAppTakeControl() async {
+        let s = VNCSession.demo()
+        #expect(!s.canSendInput)
+        #expect(s.lockMac())
+        #expect(s.canSendInput)
+        s.observe()
+        #expect(await s.openApp(named: "Safari"))
+        #expect(s.canSendInput)
+        #expect(await s.openApp(named: " \n") == false)
+    }
+
+    @Test func savedPasswordTypingNeedsTailscaleAndASavedPassword() async {
+        let url = FileManager.default.temporaryDirectory.appending(path: "hosts-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let c = SessionCoordinator(store: HostStore(fileURL: url))
+        c.openDemo()
+        #expect(!c.canTypeSavedPassword)
+        #expect(await c.typeSavedPassword() == false)
+    }
+
+    @Test func aTypedPasswordWithoutADialogIsNotedForTheBadge() {
+        let s = VNCSession.demo()
+        s.notePasswordTyped()
+        #expect(s.passwordsTyped == 1)
+        #expect(s.popupNote == nil)
+    }
+
+    @Test func goingBackToObservingStopsDictation() {
+        let s = VNCSession.demo()
+        s.observe()
+        #expect(s.dictation.state == .off)
+    }
+}

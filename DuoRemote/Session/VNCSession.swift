@@ -92,6 +92,10 @@ final class VNCSession {
     private(set) var popupChecking = false
     /// Bumped by the pop-up card's Password button: the screen opens hidden typing.
     private(set) var passwordRequests = 0
+    /// Bumped when the saved password was typed on the Mac (not sent): the screen says so.
+    private(set) var passwordsTyped = 0
+    /// Typing on the Mac as you speak.
+    let dictation = LiveDictation()
     /// Read live, so the Settings switch applies to a session that's already open.
     var popupHelperEnabled: Bool { UserDefaults.standard.object(forKey: "popupHelper") as? Bool ?? true }
     /// Recent connection events (state, auth, framebuffer, clipboard) for the diagnostics sheet.
@@ -237,6 +241,7 @@ final class VNCSession {
     }
 
     private func tearDown() {
+        dictation.stop()
         connection?.delegate = nil
         connection?.disconnect()
         connection = nil
@@ -436,6 +441,15 @@ final class VNCSession {
     func observe() {
         gate.observe()
         invalidatePendingInput()
+        dictation.stop()
+    }
+
+    /// Starts or stops typing on the Mac as you speak. Starting it takes control.
+    func toggleDictation() {
+        if dictation.isOn { dictation.stop(); return }
+        if !canSendInput { requestControl() }
+        guard canSendInput else { noteBlockedInput(); return }
+        dictation.start { [weak self] phrase in self?.typeRaw(phrase) ?? false }
     }
 
     /// Releases a held button and drops an unsent pointer move.
@@ -567,8 +581,10 @@ final class VNCSession {
     enum PopupNote: Equatable {
         /// The same dialog is still there after its button was clicked.
         case stillOpen
-        /// A password went in with Return and the same password dialog is still there.
+        /// A password went in and the same password dialog is still there.
         case passwordRefused
+        /// The saved password was typed into it; it hasn't been sent yet.
+        case passwordTyped
     }
 
     /// Watches for dialogs while the session screen is shown (its `.task` runs this).
@@ -670,17 +686,19 @@ final class VNCSession {
     }
 
     private func note(for found: Popup, now: TimeInterval) -> PopupNote? {
-        if found.asksForPassword, let sent = passwordSentAt, now - sent < 8, popup?.isSame(as: found) == true {
+        let shown = popup?.isSame(as: found) == true
+        let clicked = lastAnswer.map { now - $0.t < 6 && found.isSame(as: $0.popup) } ?? false
+        if found.asksForPassword, let sent = passwordSentAt, now - sent < 8, shown || clicked {
             passwordSentAt = nil
+            lastAnswer = nil
             return .passwordRefused
         }
-        if let last = lastAnswer, now - last.t < 6, found.isSame(as: last.popup) {
+        if clicked {
             lastAnswer = nil
             return .stillOpen
         }
         // The same dialog keeps its note until it changes.
-        if let popup, popup.isSame(as: found) { return popupNote }
-        return nil
+        return shown ? popupNote : nil
     }
 
     /// The dialog's buttons look exactly as they did when read.
@@ -710,6 +728,8 @@ final class VNCSession {
             lastScan = -.infinity
             return false
         }
+        // Its highlighted button after a password: if the dialog stays, the password was refused.
+        if button.isDefault, popup.asksForPassword || popupNote == .passwordTyped { notePasswordSent() }
         click(button, in: popup)
         return true
     }
@@ -731,6 +751,7 @@ final class VNCSession {
         guard let popup else { return }
         if !canSendInput { requestControl() }
         guard canSendInput else { noteBlockedInput(); return }
+        if popup.asksForPassword || popupNote == .passwordTyped { notePasswordSent() }
         press(.return)
         didAnswer(popup)
     }
@@ -768,6 +789,45 @@ final class VNCSession {
 
     /// A hidden password just went in with Return: if its dialog stays, the card says so.
     func notePasswordSent() { passwordSentAt = ProcessInfo.processInfo.systemUptime }
+
+    /// The saved password was typed on the Mac. A password dialog's card says what's next.
+    func notePasswordTyped() {
+        passwordsTyped += 1
+        if popup?.asksForPassword == true { popupNote = .passwordTyped }
+    }
+
+    // MARK: Shortcuts
+
+    /// Holds `modifiers` around one key, whatever the sticky modifiers are. Like a pop-up
+    /// button, choosing a shortcut is the choice to control the Mac.
+    private func chord(_ modifiers: [VNCKeyCode], _ key: VNCKeyCode) -> Bool {
+        if !canSendInput { requestControl() }
+        guard canSendInput else { noteBlockedInput(); return false }
+        if isDemo { return true }
+        guard let c = connection else { return false }
+        modifiers.forEach { c.keyDown($0) }
+        c.tap(key)
+        modifiers.reversed().forEach { c.keyUp($0) }
+        return true
+    }
+
+    /// Locks the Mac (Control-Command-Q). Unlocking needs its password: Type my Mac password.
+    @discardableResult
+    func lockMac() -> Bool { chord([.control, .command], VNCKeyCode(0x71)) }   // q
+
+    /// Opens an app with Spotlight: Command-Space, its name, Return. The pauses let Spotlight
+    /// open and find it; if control is given up meanwhile, the rest isn't sent.
+    @discardableResult
+    func openApp(named name: String) async -> Bool {
+        let name = SpotlightText.query(name)
+        guard !name.isEmpty, chord([.command], .space) else { return false }
+        try? await Task.sleep(for: .milliseconds(450))
+        guard canSendInput, typeRaw(name) else { return false }
+        try? await Task.sleep(for: .milliseconds(900))
+        guard canSendInput else { return false }
+        if !isDemo { connection?.tap(.return) }
+        return true
+    }
 
     private func forgetPopup() {
         popup = nil

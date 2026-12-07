@@ -609,6 +609,13 @@ struct HostEditor: View {
                 } footer: {
                     Text("With Tailscale, use the MagicDNS name of the Mac (for example my-mac). Turn on MagicDNS in the Tailscale admin console under DNS. An IP address works too.")
                 }
+                if host == nil {
+                    NearbyMacsSection { mac in
+                        guard let found = mac.hostname else { return }
+                        hostname = found
+                        if name.trimmingCharacters(in: .whitespaces).isEmpty { name = mac.name }
+                    }
+                }
                 Section("Mac") {
                     TextField("Name", text: $name, prompt: Text(suggestedName.isEmpty ? "Name" : suggestedName))
                     SymbolPicker(selection: $symbol)
@@ -749,5 +756,47 @@ enum HostNaming {
         return first.split(whereSeparator: { $0 == "-" || $0 == "_" })
             .map { $0.prefix(1).uppercased() + $0.dropFirst() }
             .joined(separator: " ")
+    }
+}
+
+/// Add Mac: Macs on this network with Screen Sharing on. Looks only when asked.
+private struct NearbyMacsSection: View {
+    let pick: (NearbyMacs.Mac) -> Void
+    @State private var nearby = NearbyMacs()
+
+    var body: some View {
+        Section {
+            if !nearby.looking {
+                Button("Find Macs on this network", systemImage: "wifi") { nearby.start() }
+            } else if nearby.blocked {
+                Text("Local network access is off for \(AppInfo.name). Turn it on in Settings → Privacy & Security → Local Network.")
+                    .foregroundStyle(.secondary)
+            } else if nearby.macs.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Looking for Macs with Screen Sharing on…").foregroundStyle(.secondary)
+                }
+            } else {
+                ForEach(nearby.macs) { mac in
+                    Button { pick(mac) } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(mac.name).foregroundStyle(.primary)
+                                Text(mac.hostname ?? "Looking up its name…").font(.caption).foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "desktopcomputer")
+                        }
+                    }
+                    .disabled(mac.hostname == nil)
+                    .accessibilityHint("Fills in this Mac")
+                }
+            }
+        } header: {
+            Text("On this network")
+        } footer: {
+            Text("A Mac found here is reached on this network only, not through Tailscale, so its password isn't sent automatically. Away from home, use its Tailscale name.")
+        }
+        .onDisappear { nearby.stop() }
     }
 }

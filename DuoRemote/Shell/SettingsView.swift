@@ -63,6 +63,7 @@ struct SettingsView: View {
                 Section("Privacy") {
                     Label("Passwords are kept only if you turn on Remember password, and only in the Keychain on this \(AppInfo.device).", systemImage: "key.fill")
                     Label("Connections go straight to your Mac.", systemImage: "arrow.left.arrow.right")
+                    Label("Dictation and pop-up reading happen on this \(AppInfo.device). Audio and pictures of the screen aren't kept.", systemImage: "iphone")
                     Label("No accounts, no analytics and no servers.", systemImage: "hand.raised.fill")
                 }
 

@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import Observation
+import LocalAuthentication
 
 /// Reconnect backoff, kept pure so it can be tested.
 enum RetryPolicy {
@@ -40,6 +41,9 @@ final class SessionCoordinator {
     private(set) var refusedUsername: String?
     /// The Mac whose address is being looked up and checked, before anything is sent to it.
     private(set) var lookingUpHostID: UUID?
+    /// The open connection goes through Tailscale and this Mac's password is saved: Type my Mac
+    /// password is offered.
+    private(set) var canTypeSavedPassword = false
 
     private struct Credentials {
         var username: String
@@ -62,10 +66,15 @@ final class SessionCoordinator {
     /// Macs that refused their saved password: it isn't sent again (each refusal makes the Mac
     /// wait longer) until a password typed in the sign-in sheet gets in.
     @ObservationIgnored private var refusedSaved: Set<UUID> = []
+    /// The open connection was checked to go through Tailscale before it started.
+    @ObservationIgnored private var activeOverTailscale = false
 
     init(store: HostStore) {
         self.store = store
-        store.passwordEdited = { [weak self] id in self?.refusedSaved.remove(id) }
+        store.passwordEdited = { [weak self] id in
+            self?.refusedSaved.remove(id)
+            if self?.activeHost?.id == id { self?.checkSavedPassword() }
+        }
     }
 
     // MARK: Connecting
@@ -127,7 +136,38 @@ final class SessionCoordinator {
         if let id = activeHost?.id { sessions[id] = nil }
         active = nil
         activeHost = nil
+        activeOverTailscale = false
+        canTypeSavedPassword = false
         updateIdleTimer()
+    }
+
+    // MARK: Typing the saved password
+
+    /// Types this Mac's saved password into whatever has focus on the Mac (a dialog's password
+    /// field, the lock screen), once Face ID or the passcode confirms it's the owner. Only over
+    /// Tailscale; never presses Return. The password is read from the Keychain for this and not kept.
+    @discardableResult
+    func typeSavedPassword() async -> Bool {
+        guard canTypeSavedPassword, let session = active, let host = activeHost, session.status == .connected else { return false }
+        let context = LAContext()
+        let confirmed = (try? await context.evaluatePolicy(.deviceOwnerAuthentication,
+                                                           localizedReason: "Type your password on \u{201C}\(host.name)\u{201D}")) ?? false
+        guard confirmed, canTypeSavedPassword, active === session, activeHost?.id == host.id, session.status == .connected,
+              let password = (try? await store.keychain.password(forHostID: host.id)) ?? nil, !password.isEmpty,
+              active === session else { return false }
+        if !session.canSendInput { session.requestControl() }
+        guard session.typeRaw(password) else { return false }
+        session.notePasswordTyped()
+        return true
+    }
+
+    private func checkSavedPassword() {
+        guard let host = activeHost, activeOverTailscale else { canTypeSavedPassword = false; return }
+        Task {
+            let saved = (try? await store.keychain.hasPassword(forHostID: host.id)) ?? false
+            guard activeHost?.id == host.id else { return }
+            canTypeSavedPassword = saved && activeOverTailscale
+        }
     }
 
     /// Every connect, retry and reconnect comes through here, so each one re-checks the route
@@ -171,7 +211,8 @@ final class SessionCoordinator {
             }
             if CredentialPolicy.maySend(over: route, allowOutsideTailscale: host.allowOutsideTailscale,
                                         approvedAddress: resolved.approvedAddress) {
-                begin(host, credentials: resolved, address: route.address, force: force)
+                let overTailscale = if case .tailnet = route { true } else { false }
+                begin(host, credentials: resolved, address: route.address, force: force, overTailscale: overTailscale)
             } else {
                 if activeHost?.id == host.id { active?.block(.outsideTailscale) }
                 credentials = nil
@@ -193,8 +234,9 @@ final class SessionCoordinator {
     ///   - address: the checked address to connect to (nil = let the library resolve the name).
     ///   - blocked: show this failure instead of connecting.
     ///   - force: reconnect even if a connection is up.
+    ///   - overTailscale: the route was checked to go through Tailscale.
     private func begin(_ host: Host, credentials: Credentials?, address: String?, blocked: VNCSession.Failure? = nil,
-                       force: Bool = false) {
+                       force: Bool = false, overTailscale: Bool = false) {
         if let current = active, activeHost?.id != host.id { current.disconnect() }
 
         let session: VNCSession
@@ -210,6 +252,8 @@ final class SessionCoordinator {
         resumeHost = nil
         activeHost = host
         active = session
+        activeOverTailscale = overTailscale && blocked == nil
+        checkSavedPassword()
         observe(session)
 
         if let blocked {
@@ -341,6 +385,8 @@ final class SessionCoordinator {
         cancelTasks()
         credentialPrompt = nil
         activeHost = Host(name: "Demo", hostname: "demo", username: "")
+        activeOverTailscale = false
+        canTypeSavedPassword = false
         active = .demo()
         updateIdleTimer()
     }

@@ -12,6 +12,7 @@ struct SessionMenu: View {
     @AppStorage("hasSeenCopyTextIntro") private var hasSeenCopyIntro = false
     @AppStorage("autoCompose") private var autoCompose = true
     @State private var showPopupHelp = false
+    @State private var showOpenApp = false
 
     private func openCopyText() {
         if let img = session.visibleSnapshot() { liveText = LiveTextImage(image: img) }
@@ -26,6 +27,18 @@ struct SessionMenu: View {
             .pickerStyle(.menu)
             Toggle(isOn: $autoCompose) {
                 Label("Text box on click into text", systemImage: "character.cursor.ibeam")
+            }
+            Section {
+                if coordinator.canTypeSavedPassword {
+                    Button("Type my Mac password", systemImage: "faceid") {
+                        Task { await coordinator.typeSavedPassword() }
+                    }
+                }
+                Button(session.dictation.isOn ? "Stop dictation" : "Dictate", systemImage: session.dictation.isOn ? "mic.slash" : "mic") {
+                    session.toggleDictation()
+                }
+                Button("Open an app…", systemImage: "magnifyingglass") { showOpenApp = true }
+                Button("Lock the Mac", systemImage: "lock") { session.lockMac() }
             }
             Section {
                 Button("Actual pixels", systemImage: "1.magnifyingglass") { session.zoomToActualPixels() }
@@ -52,6 +65,7 @@ struct SessionMenu: View {
         .sheet(isPresented: $showLog) { ConnectionLogView(session: session) }
         .sheet(isPresented: $showPopupHelp) { WelcomeSheet(startAt: .popUps) { showPopupHelp = false } }
         .sheet(isPresented: $showScrollSpeed) { ScrollSpeedSheet(session: session, coordinator: coordinator) }
+        .sheet(isPresented: $showOpenApp) { OpenAppSheet(session: session) }
         .fullScreenCover(item: $liveText) { LiveTextSheet(image: $0.image) }
         #if DEBUG
         .task {
@@ -147,4 +161,59 @@ struct ScrollSpeedSheet: View {
     }
 
     private func apply() { coordinator.setScrollSpeed(custom ? speed : nil) }
+}
+
+/// Opens an app on the Mac with Spotlight. Recent names are kept on this device only.
+struct OpenAppSheet: View {
+    let session: VNCSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @FocusState private var focused: Bool
+    /// Newline-separated, most recent first.
+    @AppStorage("recentApps") private var recentApps = ""
+
+    private static let suggestions = ["System Settings", "Activity Monitor", "Terminal", "Safari", "Finder"]
+    private var recents: [String] { recentApps.split(separator: "\n").map(String.init) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("App name", text: $name, prompt: Text("Safari, Terminal, System Settings…"))
+                        .focused($focused)
+                        .submitLabel(.go)
+                        .autocorrectionDisabled()
+                        .onSubmit(open)
+                } footer: {
+                    Text("Opens it on the Mac with Spotlight (Command-Space). This takes control of the Mac.")
+                }
+                Section(recents.isEmpty ? "Suggestions" : "Recent") {
+                    ForEach(recents.isEmpty ? Self.suggestions : recents, id: \.self) { app in
+                        Button(app) {
+                            name = app
+                            open()
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Open an App")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Open", action: open).disabled(SpotlightText.query(name).isEmpty)
+                }
+            }
+            .onAppear { focused = true }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func open() {
+        let app = SpotlightText.query(name)
+        guard !app.isEmpty else { return }
+        recentApps = ([app] + recents.filter { $0.caseInsensitiveCompare(app) != .orderedSame }).prefix(6).joined(separator: "\n")
+        dismiss()
+        Task { await session.openApp(named: app) }
+    }
 }

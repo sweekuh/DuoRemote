@@ -50,3 +50,13 @@ enum KeyMapping {
         }
     }
 }
+
+/// What Open an App types into Spotlight: one line, trimmed.
+enum SpotlightText {
+    static func query(_ name: String) -> String {
+        KeyMapping.normalizingLineBreaks(name)
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\t", with: " ")
+            .trimmingCharacters(in: .whitespaces)
+    }
+}

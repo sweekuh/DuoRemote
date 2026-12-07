@@ -110,6 +110,8 @@ actor KeychainStore {
 extension KeychainStore {
     /// Host passwords are filed under the host's UUID.
     func password(forHostID id: UUID) throws -> String? { try get(key: id.uuidString) }
+    /// Whether one is saved, without reading it.
+    func hasPassword(forHostID id: UUID) throws -> Bool { try allKeys().contains(id.uuidString) }
     func setPassword(_ password: String, forHostID id: UUID) throws { try set(password, key: id.uuidString) }
     func deletePassword(forHostID id: UUID) throws { try delete(key: id.uuidString) }
 }

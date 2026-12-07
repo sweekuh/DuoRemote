@@ -523,12 +523,13 @@ private struct PasswordSentChip: View {
 /// it was read). Nothing is clicked unless the user taps.
 private struct PopupCard: View {
     let session: VNCSession
+    let coordinator: SessionCoordinator
     let popup: Popup
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Label(headline, systemImage: session.popupNote == nil ? "macwindow" : "exclamationmark.circle")
+                Label(headline, systemImage: symbol)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(session.popupNote == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 Spacer(minLength: 4)
@@ -566,7 +567,20 @@ private struct PopupCard: View {
             }
 
             Group {
-                if popup.asksForPassword {
+                if popup.asksForPassword, coordinator.canTypeSavedPassword {
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await coordinator.typeSavedPassword() }
+                        } label: {
+                            Label("Type Mac password", systemImage: "faceid").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glass)
+                        .accessibilityHint("After Face ID, types this Mac's saved password into the dialog. It isn't sent until you tap its button.")
+                        Button("Type it myself", systemImage: "keyboard") { session.requestPasswordEntry() }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.glass)
+                    }
+                } else if popup.asksForPassword {
                     Button {
                         session.requestPasswordEntry()
                     } label: {
@@ -599,7 +613,7 @@ private struct PopupCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Pop-up on the Mac")
         .sensoryFeedback(.impact(weight: .light), trigger: popup.buttons.map(\.label))
-        .sensoryFeedback(.warning, trigger: session.popupNote) { _, new in new != nil }
+        .sensoryFeedback(.warning, trigger: session.popupNote) { _, new in new == .stillOpen || new == .passwordRefused }
         .onAppear { announce() }
         .onChange(of: popup.buttons.map(\.label)) { _, _ in announce() }
         .onChange(of: session.popupNote) { _, note in
@@ -612,7 +626,16 @@ private struct PopupCard: View {
         switch session.popupNote {
         case .stillOpen: return "Still open after the click"
         case .passwordRefused: return "The Mac didn't take that password"
+        case .passwordTyped: return "Password typed"
         case nil: return "Pop-up on the Mac"
+        }
+    }
+
+    private var symbol: String {
+        switch session.popupNote {
+        case .stillOpen, .passwordRefused: "exclamationmark.circle"
+        case .passwordTyped: "checkmark.circle"
+        case nil: "macwindow"
         }
     }
 
@@ -620,6 +643,8 @@ private struct PopupCard: View {
         switch session.popupNote {
         case .stillOpen: "Some Mac dialogs ignore remote clicks. Try Return; if it stays open, it needs someone at the Mac."
         case .passwordRefused: "Hidden typing is open again. Check Caps Lock, then type it once more."
+        case .passwordTyped:
+            if let next = popup.buttons.first(where: \.isDefault) { "Now tap \(next.label) to send it." } else { "Now tap the button that continues." }
         case nil: nil
         }
     }
@@ -644,15 +669,72 @@ private struct PopupCard: View {
     }
 }
 
-/// A clicked dialog went away.
-private struct AnsweredBadge: View {
+/// A short confirmation under the Control switch: a clicked dialog went away, or the saved
+/// password was typed.
+private struct DoneBadge: View {
+    let text: String
     var body: some View {
-        Label("Answered", systemImage: "checkmark.circle.fill")
+        Label(text, systemImage: "checkmark.circle.fill")
             .font(.subheadline.weight(.semibold))
             .padding(.horizontal, 14)
             .frame(minHeight: 36)
             .glassEffect(.regular, in: .capsule)
             .accessibilityHidden(true)
+    }
+}
+
+/// While dictating: what's heard (typed on the Mac once each phrase is final) and Stop.
+private struct DictationBar: View {
+    let session: VNCSession
+
+    private var dictation: LiveDictation { session.dictation }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: failure == nil ? "mic.fill" : "mic.slash.fill")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(failure == nil ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                .symbolEffect(.pulse, isActive: dictation.state == .listening)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(dictation.hearing.isEmpty ? .secondary : .primary)
+                .lineLimit(2)
+                .truncationMode(.head)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if failure == nil {
+                Button("Stop", systemImage: "stop.fill") { dictation.stop() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glassProminent)
+                    .tint(.orange)
+                    .accessibilityLabel("Stop dictation")
+            } else {
+                Button("Close", systemImage: "xmark") { dictation.clearFailure() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+            }
+        }
+        .padding(.leading, 14)
+        .padding([.trailing, .vertical], 6)
+        .glassEffect(.regular, in: .capsule)
+        .accessibilityElement(children: .contain)
+        .task(id: failure) {
+            guard failure != nil else { return }
+            AccessibilityNotification.Announcement(text).post()
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { dictation.clearFailure() }
+        }
+    }
+
+    private var failure: String? {
+        if case .failed(let message) = dictation.state { message } else { nil }
+    }
+
+    private var text: String {
+        if let failure { return failure }
+        switch dictation.state {
+        case .starting: return "Getting dictation ready…"
+        default: return dictation.hearing.isEmpty ? "Listening · speak to type on the Mac" : dictation.hearing
+        }
     }
 }
 
@@ -707,10 +789,17 @@ private struct FloatingChrome: View {
     @State private var noticeShown = false
     /// Connected, but no frame for a while.
     @State private var screenStalled = false
-    /// A clicked dialog just went away.
-    @State private var answeredShown = false
+    /// A clicked dialog just went away, or the saved password was typed.
+    @State private var badge: String?
 
     private var waitingForScreen: Bool { session.status == .connected && !session.gate.hasFreshFrame }
+
+    private func show(_ text: String, for duration: Duration) async {
+        badge = text
+        try? await Task.sleep(for: duration)
+        guard !Task.isCancelled, badge == text else { return }
+        badge = nil
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -736,12 +825,17 @@ private struct FloatingChrome: View {
                         // The card stays put and tappable wherever the pointer goes, and nothing
                         // is inserted above it, so a chip never moves under a finger.
                         if let popup = session.popup {
-                            PopupCard(session: session, popup: popup)
+                            PopupCard(session: session, coordinator: coordinator, popup: popup)
                                 .frame(maxWidth: min(420, max(region.width - 24, 0)), alignment: .leading)
                                 .transition(.move(edge: .top).combined(with: .opacity))
-                        } else if answeredShown {
-                            AnsweredBadge()
+                        } else if let badge {
+                            DoneBadge(text: badge)
                                 .transition(.scale.combined(with: .opacity))
+                        }
+                        if session.dictation.state != .off {
+                            DictationBar(session: session)
+                                .frame(maxWidth: min(420, max(region.width - 24, 0)), alignment: .leading)
+                                .transition(.move(edge: .top).combined(with: .opacity))
                         }
                         if noticeShown {
                             BlockedInputNotice(session: session)
@@ -749,7 +843,8 @@ private struct FloatingChrome: View {
                         }
                     }
                     .animation(.snappy, value: session.popup)
-                    .animation(.snappy, value: answeredShown)
+                    .animation(.snappy, value: badge)
+                    .animation(.snappy, value: session.dictation.state)
                     .padding([.top, .leading], 12)
                     .frame(width: region.width, height: region.height, alignment: .topLeading)
                     .offset(x: region.minX, y: region.minY)
@@ -787,12 +882,15 @@ private struct FloatingChrome: View {
         .sensoryFeedback(.warning, trigger: noticeID)
         .task(id: session.answered) {
             guard session.answered > 0 else { return }
-            answeredShown = true
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
-            answeredShown = false
+            await show("Answered", for: .seconds(1.5))
+        }
+        .task(id: session.passwordsTyped) {
+            // A dialog's card says this itself.
+            guard session.passwordsTyped > 0, session.popup == nil else { return }
+            await show("Password typed · press Return to send it", for: .seconds(3))
         }
         .sensoryFeedback(.success, trigger: session.answered)
+        .sensoryFeedback(.success, trigger: session.passwordsTyped)
         .onChange(of: session.gate.mode) { _, mode in
             if mode == .control { withAnimation(.snappy) { noticeShown = false } }
         }
