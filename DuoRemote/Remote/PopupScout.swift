@@ -9,7 +9,12 @@ nonisolated struct PopupButton: Equatable, Sendable {
     let rect: CGRect
     /// Filled with the accent colour: Return presses it.
     var isDefault = false
+    /// The button's face as read (a hash of its pixels around the label), so a tap can check it
+    /// is still there, unchanged, before clicking. 0 = not known.
+    var signature: UInt64 = 0
     var center: CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
+    /// The pixels the signature covers: the label and a little of the button around it.
+    var faceRect: CGRect { rect.insetBy(dx: -0.4 * rect.height, dy: -0.25 * rect.height).integral }
 }
 
 /// A dialog on the Mac's screen: its row of buttons, left to right as on the Mac.
@@ -17,7 +22,8 @@ nonisolated struct Popup: Equatable, Sendable {
     let buttons: [PopupButton]
     /// Roughly the whole dialog, for zooming to it.
     let region: CGRect
-    /// The dialog mentions a password (an admin or keychain prompt).
+    /// The dialog mentions a password (an admin or keychain prompt), and has a field for it
+    /// (a Touch ID prompt asks for Use Password… first).
     let asksForPassword: Bool
 
     var buttonsRect: CGRect { buttons.reduce(CGRect.null) { $0.union($1.rect) } }
@@ -39,11 +45,16 @@ nonisolated enum PopupScout {
     /// Labels macOS puts on dialog buttons, in Title Case as macOS writes them. Longest first,
     /// so "Don't Allow" wins over "Allow".
     static let labels: [String] = [
-        "Open System Settings", "Remind Me Tomorrow", "Remind Me Later", "Move to Trash", "Move to Bin",
-        "Use Password...", "Always Allow", "Don't Allow", "Install Now", "Keep Both", "Don't Save",
-        "Force Quit", "Shut Down", "Try Again", "Turn Off", "Turn On", "Not Now", "Continue", "Restart",
-        "Replace", "Install", "Update", "Cancel", "Delete", "Unlock", "Allow", "Later", "Close", "Deny",
-        "Open", "Quit", "Save", "Stop", "Done", "OK",
+        "Allow While Using App", "Open System Settings", "Remind Me Tomorrow", "Install Software",
+        "Remind Me Later", "Modify Settings", "Update Settings", "Install Helper", "Install Update",
+        "Move to Trash", "Show in Finder", "Use Password...", "Always Allow", "Always Trust",
+        "Send to Apple", "Show Details", "Hide Details", "Open Anyway", "Don't Allow", "Don't Trust",
+        "Install Now", "Restart Now", "Move to Bin", "Allow Once", "Learn More", "Keep Both",
+        "Don't Save", "Don't Send", "Force Quit", "Shut Down", "Try Again", "Turn Off", "Turn On",
+        "Not Now", "Sign In", "Log Out", "Report...", "Continue", "Download", "Settings", "Options",
+        "Restart", "Replace", "Install", "Discard", "Connect", "Update", "Cancel", "Delete", "Unlock",
+        "Remove", "Reopen", "Ignore", "Retry", "Allow", "Later", "Close", "Trust", "Erase", "Eject",
+        "Deny", "Open", "Quit", "Save", "Stop", "Done", "Skip", "Keep", "OK",
     ].sorted { $0.count > $1.count }
 
     struct Line: Equatable, Sendable {
@@ -112,30 +123,42 @@ nonisolated enum PopupScout {
         func inRecent(_ g: [PopupButton]) -> Bool { recent.map { r in g.contains { $0.rect.intersects(r) } } ?? false }
         // A lone button counts only where the screen just changed and only filled with the accent
         // colour (a one-button alert's OK), so a lone menu item such as Delete doesn't.
-        let usable = groups(buttons).filter { $0.count >= 2 || (inRecent($0) && $0[0].isDefault) }
+        let usable = groups(buttons, lines: lines).filter { $0.count >= 2 || (inRecent($0) && $0[0].isDefault) }
         guard let group = usable.max(by: { a, b in
             let ra = inRecent(a), rb = inRecent(b)
             if ra != rb { return rb }
             return a.count < b.count
         }) else { return nil }
         // Short text in line with these buttons that isn't a label is likely a button misread:
-        // offer none rather than some of them.
+        // offer none rather than some of them. (Text with no words, such as a help button's "?",
+        // doesn't count.)
         let unread = lines.contains { line in
-            line.text.count <= 20 && labelMatches(in: line.text) == nil
-                && group.contains { together(PopupButton(label: "", rect: line.rect), $0) }
+            line.text.count <= 20 && line.text.filter(\.isLetter).count >= 2 && labelMatches(in: line.text) == nil
+                && group.contains { together($0.rect, line.rect, lines: lines) }
         }
         guard !unread else { return nil }
 
         let rowRect = group.reduce(CGRect.null) { $0.union($1.rect) }
         let h = group.map(\.rect.height).max() ?? 20
-        // The dialog's text sits above its buttons, in roughly the same column.
-        let column = CGRect(x: rowRect.minX - 14 * h, y: rowRect.minY - 22 * h,
-                            width: rowRect.width + 28 * h, height: 22 * h + rowRect.height)
-        let above = lines.filter { column.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) && $0.rect.maxY <= rowRect.maxY }
-        var region = above.reduce(rowRect) { $0.union($1.rect) }.insetBy(dx: -2 * h, dy: -2 * h)
-        region = region.intersection(CGRect(origin: .zero, size: screen))
-        let asks = above.contains { $0.text.range(of: "password", options: .caseInsensitive) != nil }
-        return Popup(buttons: macOrder(group), region: region, asksForPassword: asks)
+        // The dialog's text: lines above the buttons, in roughly the same column, each close to
+        // the one below it. A page behind the dialog is further away, so it doesn't count.
+        let column = CGRect(x: rowRect.minX - 14 * h, y: rowRect.minY - 30 * h,
+                            width: rowRect.width + 28 * h, height: 30 * h + rowRect.height)
+        let candidates = lines
+            .filter { column.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) && $0.rect.maxY <= rowRect.minY + 0.5 * h }
+            .sorted { $0.rect.maxY > $1.rect.maxY }
+        var block = rowRect
+        var text: [Line] = []
+        for line in candidates where block.minY - line.rect.maxY < 5 * h && !group.contains(where: { line.rect.intersects($0.rect) }) {
+            block = block.union(line.rect)
+            text.append(line)
+        }
+        // A little more above, for the dialog's icon.
+        let region = CGRect(x: block.minX - 2 * h, y: block.minY - 4 * h, width: block.width + 4 * h, height: block.height + 6 * h)
+            .intersection(CGRect(origin: .zero, size: screen))
+        let mentionsPassword = text.contains { $0.text.range(of: "password", options: .caseInsensitive) != nil }
+        let touchID = group.contains { $0.label == "Use Password..." }
+        return Popup(buttons: macOrder(group), region: region, asksForPassword: mentionsPassword && !touchID)
     }
 
     /// Left to right along a row, top to bottom down a stack.
@@ -149,11 +172,11 @@ nonisolated enum PopupScout {
     /// Buttons that belong together: side by side on one baseline, or stacked with their labels
     /// centred on one line (an alert with long or many buttons). Menu items, left-aligned and of
     /// different lengths, don't stack.
-    static func groups(_ buttons: [PopupButton]) -> [[PopupButton]] {
+    static func groups(_ buttons: [PopupButton], lines: [Line] = []) -> [[PopupButton]] {
         var parent = Array(buttons.indices)
         func root(_ i: Int) -> Int { var i = i; while parent[i] != i { i = parent[i] }; return i }
         for i in buttons.indices {
-            for j in buttons.indices where j > i && together(buttons[i], buttons[j]) {
+            for j in buttons.indices where j > i && together(buttons[i].rect, buttons[j].rect, lines: lines) {
                 parent[root(j)] = root(i)
             }
         }
@@ -167,14 +190,23 @@ nonisolated enum PopupScout {
         return order.compactMap { byRoot[$0] }
     }
 
-    static func together(_ a: PopupButton, _ b: PopupButton) -> Bool {
-        let lo = min(a.rect.height, b.rect.height), h = max(a.rect.height, b.rect.height)
+    /// - Parameter lines: all the text read, so buttons far apart on one baseline (a keychain
+    ///   prompt's Always Allow at the left, Deny and Allow at the right) join when nothing lies
+    ///   between them.
+    static func together(_ a: CGRect, _ b: CGRect, lines: [Line] = []) -> Bool {
+        let lo = min(a.height, b.height), h = max(a.height, b.height)
         guard lo > 0, h <= 1.6 * lo else { return false }
-        let (l, r) = a.rect.minX <= b.rect.minX ? (a.rect, b.rect) : (b.rect, a.rect)
-        let sideBySide = abs(a.rect.midY - b.rect.midY) < 0.6 * h && r.minX - l.maxX < 9 * h && r.minX - l.maxX > -0.5 * h
-        let (t, u) = a.rect.minY <= b.rect.minY ? (a.rect, b.rect) : (b.rect, a.rect)
-        let leftAligned = abs(a.rect.minX - b.rect.minX) < 0.25 * h && abs(a.rect.width - b.rect.width) > 0.25 * h
-        let stacked = abs(a.rect.midX - b.rect.midX) < 0.5 * h && !leftAligned
+        let (l, r) = a.minX <= b.minX ? (a, b) : (b, a)
+        let gap = r.minX - l.maxX
+        let sameLine = abs(a.midY - b.midY) < 0.6 * h && gap > -0.5 * h
+        let between = CGRect(x: l.maxX, y: min(a.minY, b.minY), width: max(gap, 0), height: h)
+        let clear = !lines.contains { line in
+            !line.rect.intersects(a) && !line.rect.intersects(b) && line.rect.intersects(between)
+        }
+        let sideBySide = sameLine && (gap < 9 * h || (gap < 32 * h && clear))
+        let (t, u) = a.minY <= b.minY ? (a, b) : (b, a)
+        let leftAligned = abs(a.minX - b.minX) < 0.25 * h && abs(a.width - b.width) > 0.25 * h
+        let stacked = abs(a.midX - b.midX) < 0.5 * h && !leftAligned
             && u.minY - t.maxY < 2.5 * h && u.minY - t.maxY > -0.5 * h
         return sideBySide || stacked
     }
@@ -194,7 +226,9 @@ nonisolated final class UpdateTracker: @unchecked Sendable {
     /// elsewhere on the screen.
     static let cell: CGFloat = 32
     private let lock = NSLock()
-    private var burst = CGRect.null
+    /// What changed in the current burst, as clusters of nearby rects: a caret blinking in one
+    /// place and the clock in another are two small changes, not one dialog-sized one.
+    private var clusters: [CGRect] = []
     private var lastUpdate: TimeInterval = 0
     private var columns = 0, rows = 0
     private var changedAt: [TimeInterval] = []
@@ -205,24 +239,38 @@ nonisolated final class UpdateTracker: @unchecked Sendable {
         columns = max(Int((size.width / Self.cell).rounded(.up)), 1)
         rows = max(Int((size.height / Self.cell).rounded(.up)), 1)
         changedAt = Array(repeating: 0, count: columns * rows)
-        burst = .null
+        clusters = []
     }
 
     func record(_ rect: CGRect, at t: TimeInterval) {
         lock.lock(); defer { lock.unlock() }
-        burst = burst.union(rect)
+        if let i = clusters.firstIndex(where: { $0.insetBy(dx: -48, dy: -48).intersects(rect) }) {
+            clusters[i] = clusters[i].union(rect)
+        } else if clusters.count < 32 {
+            clusters.append(rect)
+        } else {
+            clusters = [clusters.reduce(rect) { $0.union($1) }]
+        }
         lastUpdate = t
         forCells(in: rect) { changedAt[$0] = t }
     }
 
-    /// The area a burst of updates covered, once it has gone quiet (a dialog finished drawing).
-    /// Reported once; small bursts (a caret blinking, the clock) are dropped.
-    func settledBurst(at t: TimeInterval, quiet: TimeInterval = 0.35, minSize: CGSize = CGSize(width: 150, height: 60)) -> CGRect? {
+    /// The areas a burst of updates changed, once it has gone quiet (a dialog finished drawing).
+    /// Reported once; small ones (a caret blinking, the clock) are dropped.
+    func settledAreas(at t: TimeInterval, quiet: TimeInterval = 0.35, minSize: CGSize = CGSize(width: 150, height: 60)) -> [CGRect] {
         lock.lock(); defer { lock.unlock() }
-        guard !burst.isNull, t - lastUpdate >= quiet else { return nil }
-        let b = burst
-        burst = .null
-        return b.width >= minSize.width && b.height >= minSize.height ? b : nil
+        guard !clusters.isEmpty, t - lastUpdate >= quiet else { return [] }
+        var merged: [CGRect] = []
+        for c in clusters {
+            var c = c
+            // Clusters that grew into each other are one area.
+            while let i = merged.firstIndex(where: { $0.insetBy(dx: -48, dy: -48).intersects(c) }) {
+                c = c.union(merged.remove(at: i))
+            }
+            merged.append(c)
+        }
+        clusters = []
+        return merged.filter { $0.width >= minSize.width && $0.height >= minSize.height }
     }
 
     /// Something drew inside `rect` (or within a cell of it) after `t`.
@@ -245,10 +293,16 @@ nonisolated final class UpdateTracker: @unchecked Sendable {
 /// Reads a dialog's buttons from part of the Mac's screen with on-device text recognition.
 /// Nothing read is logged or leaves the device.
 nonisolated enum PopupReader {
+    struct Result: @unchecked Sendable {
+        let popup: Popup
+        /// The dialog as it looked, for the card. Kept in memory only, while it's offered.
+        let picture: CGImage?
+    }
+
     /// - Parameters:
     ///   - image: the part of the framebuffer at `origin` (pixels).
     ///   - recent: where the screen just changed, in framebuffer pixels.
-    static func read(_ image: CGImage, origin: CGPoint, screen: CGSize, recent: CGRect?) -> Popup? {
+    static func read(_ image: CGImage, origin: CGPoint, screen: CGSize, recent: CGRect?) -> Result? {
         // Big areas (a whole 5K screen) are read at half size: dialog text stays legible.
         let factor: CGFloat = image.width * image.height > 6_000_000 ? 0.5 : 1
         let source = factor < 1 ? scaled(image, by: factor) ?? image : image
@@ -275,10 +329,46 @@ nonisolated enum PopupReader {
                 let hi = text.index(text.startIndex, offsetBy: m.range.upperBound)
                 guard let box = try? candidate.boundingBox(for: lo..<hi)?.boundingBox else { continue }
                 let rect = toScreen(box)
-                buttons.append(PopupButton(label: m.label, rect: rect, isDefault: isDefault(rect, in: image, origin: origin)))
+                var button = PopupButton(label: m.label, rect: rect, isDefault: isDefault(rect, in: image, origin: origin))
+                button.signature = signature(of: button.faceRect, in: image, origin: origin)
+                buttons.append(button)
             }
         }
-        return PopupScout.popup(buttons: buttons, lines: lines, recent: recent, screen: screen)
+        guard let popup = PopupScout.popup(buttons: buttons, lines: lines, recent: recent, screen: screen) else { return nil }
+        return Result(popup: popup, picture: copy(of: popup.region, in: image, origin: origin))
+    }
+
+    /// A hash of the pixels in `rect` (framebuffer pixels), from an image of the framebuffer at
+    /// `origin`. 0 if the rect isn't in the image.
+    static func signature(of rect: CGRect, in image: CGImage, origin: CGPoint) -> UInt64 {
+        let r = rect.offsetBy(dx: -origin.x, dy: -origin.y).integral
+            .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !r.isNull, r.width >= 1, r.height >= 1, let crop = image.cropping(to: r) else { return 0 }
+        let cw = crop.width, ch = crop.height
+        var px = [UInt8](repeating: 0, count: cw * ch * 4)
+        let drawn = px.withUnsafeMutableBytes { buffer -> Bool in
+            guard let ctx = CGContext(data: buffer.baseAddress, width: cw, height: ch, bitsPerComponent: 8, bytesPerRow: cw * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            ctx.draw(crop, in: CGRect(x: 0, y: 0, width: cw, height: ch))
+            return true
+        }
+        guard drawn else { return 0 }
+        var hash: UInt64 = 0xcbf29ce484222325   // FNV-1a
+        for byte in px { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        return hash == 0 ? 1 : hash
+    }
+
+    /// `rect` (framebuffer pixels) copied out, so the big image it came from can go.
+    private static func copy(of rect: CGRect, in image: CGImage, origin: CGPoint) -> CGImage? {
+        let r = rect.offsetBy(dx: -origin.x, dy: -origin.y).integral
+            .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !r.isNull, r.width >= 1, r.height >= 1, let crop = image.cropping(to: r),
+              let ctx = CGContext(data: nil, width: crop.width, height: crop.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+        return ctx.makeImage()
     }
 
     /// The button's face just beyond its label is the accent colour on both sides.

@@ -65,6 +65,7 @@ final class SessionCoordinator {
 
     init(store: HostStore) {
         self.store = store
+        store.passwordEdited = { [weak self] id in self?.refusedSaved.remove(id) }
     }
 
     // MARK: Connecting

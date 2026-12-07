@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CoreGraphics
+import IOSurface
 @testable import DuoRemote
 
 @MainActor
@@ -625,14 +626,61 @@ struct PopupScoutTests {
         let u = UpdateTracker()
         u.reset(size: screen)
         u.record(CGRect(x: 0, y: 0, width: 100, height: 100), at: 1)
-        #expect(u.settledBurst(at: 1.1) == nil)   // still drawing
-        #expect(u.settledBurst(at: 2) == nil)     // too small to be a dialog
+        #expect(u.settledAreas(at: 1.1).isEmpty)   // still drawing
+        #expect(u.settledAreas(at: 2).isEmpty)     // too small to be a dialog
         u.record(CGRect(x: 1000, y: 800, width: 400, height: 300), at: 3)
-        #expect(u.settledBurst(at: 4) == CGRect(x: 1000, y: 800, width: 400, height: 300))
-        #expect(u.settledBurst(at: 5) == nil)     // reported once
+        u.record(CGRect(x: 100, y: 1500, width: 4, height: 30), at: 3.1)   // a caret elsewhere
+        #expect(u.settledAreas(at: 4) == [CGRect(x: 1000, y: 800, width: 400, height: 300)])
+        #expect(u.settledAreas(at: 5).isEmpty)     // reported once
         #expect(u.changed(CGRect(x: 1100, y: 900, width: 10, height: 10), since: 2))
         #expect(!u.changed(CGRect(x: 1100, y: 900, width: 10, height: 10), since: 3))
         #expect(!u.changed(CGRect(x: 2000, y: 100, width: 50, height: 50), since: 0))
+    }
+
+    @Test func smallChangesFarApartDontAddUpToADialog() {
+        let u = UpdateTracker()
+        u.reset(size: screen)
+        u.record(CGRect(x: 100, y: 100, width: 100, height: 40), at: 1)       // a clock
+        u.record(CGRect(x: 2500, y: 1600, width: 100, height: 40), at: 1.1)   // a progress label
+        #expect(u.settledAreas(at: 2).isEmpty)
+        u.record(CGRect(x: 500, y: 500, width: 160, height: 40), at: 3)       // a dialog drawing in parts
+        u.record(CGRect(x: 520, y: 560, width: 160, height: 40), at: 3.1)
+        #expect(u.settledAreas(at: 4) == [CGRect(x: 500, y: 500, width: 180, height: 100)])
+    }
+
+    @Test func farApartButtonsOnOneBaselineJoinWhenNothingIsBetween() {
+        // A keychain prompt: Always Allow at the left, Deny and Allow at the right.
+        let bs = [button("Always Allow", x: 300, w: 150), button("Deny", x: 900, w: 70),
+                  button("Allow", x: 990, w: 70, isDefault: true)]
+        let title = PopupScout.Line(text: "Photo Tidy wants to use your confidential information", rect: CGRect(x: 300, y: 420, width: 700, height: 26))
+        #expect(PopupScout.popup(buttons: bs, lines: [title], recent: nil, screen: screen)?.buttons.map(\.label)
+                == ["Always Allow", "Deny", "Allow"])
+        let between = PopupScout.Line(text: "Some text on the page behind", rect: CGRect(x: 550, y: 500, width: 300, height: 24))
+        #expect(PopupScout.popup(buttons: bs, lines: [title, between], recent: nil, screen: screen)?.buttons.map(\.label)
+                == ["Deny", "Allow"])
+    }
+
+    @Test func touchIDPromptsDontOfferPasswordTyping() {
+        let lines = [PopupScout.Line(text: "Touch ID or enter your password to allow this.", rect: CGRect(x: 380, y: 440, width: 420, height: 26))]
+        let p = PopupScout.popup(buttons: [button("Use Password...", x: 400, w: 150), button("Cancel", x: 600)],
+                                 lines: lines, recent: nil, screen: screen)
+        #expect(p?.buttons.map(\.label) == ["Use Password...", "Cancel"])
+        #expect(p?.asksForPassword == false)
+    }
+
+    @Test func aHelpButtonIsNotAMisreadButton() {
+        let lines = [PopupScout.Line(text: "?", rect: CGRect(x: 300, y: 500, width: 24, height: 24))]
+        #expect(PopupScout.popup(buttons: [button("Cancel", x: 400), button("OK", x: 600, isDefault: true)],
+                                 lines: lines, recent: nil, screen: screen) != nil)
+    }
+
+    @Test func passwordTextFarAboveIsAnotherWindows() {
+        let lines = [PopupScout.Line(text: "Change your password", rect: CGRect(x: 380, y: 100, width: 300, height: 26)),
+                     PopupScout.Line(text: "Do you want to save the changes?", rect: CGRect(x: 380, y: 440, width: 400, height: 26))]
+        let p = PopupScout.popup(buttons: [button("Cancel", x: 400), button("Save", x: 600, isDefault: true)],
+                                 lines: lines, recent: nil, screen: screen)
+        #expect(p?.asksForPassword == false)
+        #expect(p?.region.contains(CGPoint(x: 500, y: 110)) == false)
     }
 }
 
@@ -650,22 +698,71 @@ struct PopupSessionTests {
         #expect(!popup.asksForPassword)
     }
 
-    @Test func answeringNeedsControlAndAnUnchangedButton() async throws {
+    /// Paints over part of the demo screen, as the Mac redrawing would.
+    private func paint(_ rect: CGRect, in s: VNCSession, red: CGFloat = 0.05, green: CGFloat = 0.46, blue: CGFloat = 0.95) {
+        guard let box = s.surface else { Issue.record("no screen"); return }
+        box.surface.lock(options: [], seed: nil)
+        defer { box.surface.unlock(options: [], seed: nil) }
+        let h = Int(box.size.height)
+        guard let ctx = CGContext(data: box.surface.baseAddress, width: Int(box.size.width), height: h, bitsPerComponent: 8,
+                                  bytesPerRow: box.surface.bytesPerRow, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { Issue.record("no context"); return }
+        ctx.setFillColor(red: red, green: green, blue: blue, alpha: 1)
+        ctx.fill(CGRect(x: rect.minX, y: CGFloat(h) - rect.maxY, width: rect.width, height: rect.height))
+    }
+
+    @Test func tappingAButtonWhileWatchingTakesControlAndClicks() async throws {
         let s = VNCSession.demo()
         await s.lookForPopup(now: 100)
         let allow = try #require(s.popup?.buttons.last)
-        #expect(!s.answer(allow))            // observing: nothing clicked
-        #expect(s.lastBlockedInput != nil)
-        s.requestControl()
-        s.updates.record(allow.rect, at: 150)  // the button redrew after it was read
-        #expect(!s.answer(allow))
-        #expect(s.popupChecking)
-        await s.lookForPopup(now: 200)
-        let again = try #require(s.popup?.buttons.last)
-        #expect(!s.popupChecking)
-        #expect(s.answer(again))
+        #expect(!s.canSendInput)
+        #expect(s.answer(allow))
+        #expect(s.canSendInput)
         #expect(s.popup == nil)
         #expect(DemoFramebuffer.dialogButtons.allow.contains(s.pointer))
+    }
+
+    @Test func aButtonThatChangedIsReadAgainThenClicked() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        let allow = try #require(s.popup?.buttons.last)
+        let pointer = s.pointer
+        // A few pixels of the button changed after it was read.
+        paint(CGRect(x: allow.faceRect.minX + 2, y: allow.faceRect.minY + 2, width: 4, height: 4), in: s)
+        #expect(!s.answer(allow))
+        #expect(s.popupChecking)
+        #expect(s.pointer == pointer)
+        await s.lookForPopup(now: ProcessInfo.processInfo.systemUptime)
+        #expect(!s.popupChecking)
+        #expect(s.popup == nil)
+        #expect(DemoFramebuffer.dialogButtons.allow.contains(s.pointer))
+    }
+
+    @Test func aDialogStillOpenAfterTheClickSaysSo() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        let allow = try #require(s.popup?.buttons.last)
+        #expect(s.answer(allow))
+        await s.lookForPopup(now: ProcessInfo.processInfo.systemUptime + 1.5)   // the demo dialog never goes
+        #expect(s.popup?.buttons.map(\.label) == ["Don't Allow", "Allow"])
+        #expect(s.popupNote == .stillOpen)
+        #expect(s.answered == 0)
+        s.pressReturnForPopup()
+        #expect(s.popup == nil)
+        #expect(s.popupNote == nil)
+    }
+
+    @Test func aDialogThatGoesAfterTheClickIsAnswered() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        let popup = try #require(s.popup)
+        #expect(s.answer(popup.buttons[1]))
+        paint(popup.region, in: s, red: 0.3, green: 0.6, blue: 0.7)
+        await s.lookForPopup(now: ProcessInfo.processInfo.systemUptime + 1.5)
+        #expect(s.popup == nil)
+        #expect(s.popupNote == nil)
+        #expect(s.answered == 1)
     }
 
     @Test func aDismissedDialogStaysDismissed() async {

@@ -685,6 +685,7 @@ struct HostEditor: View {
                         try await keychain.deletePassword(forHostID: id)
                     } else {
                         try await keychain.setPassword(secret, forHostID: id)
+                        store.passwordEdited?(id)
                     }
                 } catch {
                     Logger.keychain.error("Couldn't update the saved password: \(String(describing: error), privacy: .public)")

@@ -8,6 +8,9 @@ final class HostStore {
     private(set) var hosts: [Host]
     @ObservationIgnored let keychain: KeychainStore
     @ObservationIgnored private let fileURL: URL
+    /// Told when Edit Mac changes a saved password (the coordinator stops holding back one the
+    /// Mac refused).
+    @ObservationIgnored var passwordEdited: ((UUID) -> Void)?
 
     private struct Payload: Codable {
         var hosts: [Host]

@@ -52,7 +52,7 @@ struct SettingsView: View {
                     Toggle("Open the text box when you click into text", isOn: $autoCompose)
                     Toggle(isOn: $popupHelper) {
                         Text("Buttons for pop-ups")
-                        Text("When a dialog appears on the Mac, its buttons show as big buttons here. The screen is read on this \(AppInfo.device) only.")
+                        Text("When a dialog appears on the Mac, its buttons show as big buttons here. Reads English button labels. The screen is read on this \(AppInfo.device) only and isn't kept.")
                     }
                 } header: {
                     Text("Controls")

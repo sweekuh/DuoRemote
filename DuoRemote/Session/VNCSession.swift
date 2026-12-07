@@ -83,7 +83,12 @@ final class VNCSession {
     /// A dialog on the Mac's screen, read on this device: its buttons are offered as big buttons.
     /// Nothing read is logged, kept or sent anywhere.
     private(set) var popup: Popup?
-    /// The offered dialog's buttons redrew since it was read: it's being read again.
+    /// The dialog as it looked when read, shown on the card. In memory only, while it's offered.
+    private(set) var popupPicture: UIImage?
+    private(set) var popupNote: PopupNote?
+    /// Bumped when a clicked dialog went away: the screen shows that it was answered.
+    private(set) var answered = 0
+    /// A button was tapped but the dialog had changed: it's being read again.
     private(set) var popupChecking = false
     /// Bumped by the pop-up card's Password button: the screen opens hidden typing.
     private(set) var passwordRequests = 0
@@ -109,6 +114,12 @@ final class VNCSession {
     @ObservationIgnored private var pendingScan = CGRect.null
     @ObservationIgnored private var pendingRecent = CGRect.null
     @ObservationIgnored private var lastScan: TimeInterval = -.infinity
+    @ObservationIgnored private var lastWholeScan: TimeInterval = -.infinity
+    /// Clicks on dialog buttons so far: a read that started before one is out of date.
+    @ObservationIgnored private var answers = 0
+    @ObservationIgnored private var lastAnswer: (popup: Popup, t: TimeInterval)?
+    @ObservationIgnored private var pendingAnswer: (label: String, at: CGPoint, t: TimeInterval)?
+    @ObservationIgnored private var passwordSentAt: TimeInterval?
     /// When and where the left button went down, so a plain click into text can open the text box.
     @ObservationIgnored private var leftPress: (t: TimeInterval, at: CGPoint)?
     @ObservationIgnored weak var display: SessionDisplay?
@@ -526,27 +537,39 @@ final class VNCSession {
         return Self.image(of: box, in: crop).map { UIImage(cgImage: $0) }
     }
 
-    /// Part of the framebuffer (pixels) copied into memory we own. Safe off the main actor.
+    /// Part of the framebuffer (pixels) copied into memory we own. Only the rows it covers are
+    /// read. Safe off the main actor.
     nonisolated static func image(of box: SurfaceBox, in rect: CGRect) -> CGImage? {
         let surf = box.surface
         let crop = rect.integral.intersection(CGRect(x: 0, y: 0, width: surf.width, height: surf.height))
-        guard crop.width >= 1, crop.height >= 1 else { return nil }
+        guard !crop.isNull, crop.width >= 1, crop.height >= 1 else { return nil }
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let info = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         surf.lock(options: .readOnly, seed: nil)
         defer { surf.unlock(options: .readOnly, seed: nil) }
         // Copy into memory we own while the surface is locked; an image that only wraps the
         // surface would keep reading it after the decoder rewrites or frees it.
-        guard let wrapped = CGContext(data: surf.baseAddress, width: surf.width, height: surf.height,
-                                      bitsPerComponent: 8, bytesPerRow: surf.bytesPerRow, space: space, bitmapInfo: info)?.makeImage(),
-              let copy = CGContext(data: nil, width: Int(crop.width), height: Int(crop.height),
+        let rowBytes = surf.bytesPerRow, rows = Int(crop.height)
+        guard let provider = CGDataProvider(dataInfo: nil, data: surf.baseAddress.advanced(by: Int(crop.minY) * rowBytes),
+                                            size: rows * rowBytes, releaseData: { _, _, _ in }),
+              let band = CGImage(width: surf.width, height: rows, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
+                                 space: space, bitmapInfo: CGBitmapInfo(rawValue: info), provider: provider, decode: nil,
+                                 shouldInterpolate: false, intent: .defaultIntent),
+              let copy = CGContext(data: nil, width: Int(crop.width), height: rows,
                                    bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: info) else { return nil }
-        copy.draw(wrapped, in: CGRect(x: -crop.minX, y: crop.maxY - CGFloat(surf.height),
-                                      width: CGFloat(surf.width), height: CGFloat(surf.height)))
+        copy.draw(band, in: CGRect(x: -crop.minX, y: 0, width: CGFloat(surf.width), height: CGFloat(rows)))
         return copy.makeImage()
     }
 
     // MARK: Pop-ups
+
+    /// What the card says about the dialog, after a tap.
+    enum PopupNote: Equatable {
+        /// The same dialog is still there after its button was clicked.
+        case stillOpen
+        /// A password went in with Return and the same password dialog is still there.
+        case passwordRefused
+    }
 
     /// Watches for dialogs while the session screen is shown (its `.task` runs this).
     func watchForPopups() async {
@@ -557,37 +580,62 @@ final class VNCSession {
     }
 
     /// One look: reads where the screen settled after changing, and where the offered dialog's
-    /// buttons redrew. At most about once a second, on-device, never while the screen is
-    /// churning (a video never settles).
+    /// buttons redrew. At most about once a second (the whole screen at most every 3 s, never in
+    /// Low Power Mode or when the phone is hot), on-device, never while the screen is churning
+    /// (a video never settles).
     func lookForPopup(now: TimeInterval) async {
-        guard popupHelperEnabled, status == .connected, gate.hasFreshFrame, let box = surface else { return }
-        if let burst = updates.settledBurst(at: now) {
-            pendingScan = pendingScan.union(burst)
-            pendingRecent = pendingRecent.union(burst)
+        guard popupHelperEnabled else {
+            if popup != nil || dismissedPopup != nil { forgetPopup() }
+            return
+        }
+        guard status == .connected, gate.hasFreshFrame, let box = surface else { return }
+        for area in updates.settledAreas(at: now) {
+            pendingScan = pendingScan.union(area)
+            pendingRecent = pendingRecent.union(area)
         }
         if let popup {
-            let around = popup.buttonsRect.insetBy(dx: -8, dy: -8)
-            if updates.changed(around, since: popupReadAt) { pendingScan = pendingScan.union(popup.region) }
+            // Something drew near its buttons. If they look exactly as read (a caret blinking
+            // beside them isn't a change), nothing to do; otherwise read the dialog again.
+            if updates.changed(popup.buttonsRect.insetBy(dx: -8, dy: -8), since: popupReadAt) {
+                if buttonsUnchanged(popup, in: box) { popupReadAt = now } else { pendingScan = pendingScan.union(popup.region) }
+            }
             // Read the dialog whole, or a part of it would look like it went away.
             if pendingScan.intersects(popup.region) { pendingScan = pendingScan.union(popup.region) }
         }
         guard !pendingScan.isNull, now - lastScan >= 1 else { return }
         let screen = CGRect(origin: .zero, size: box.size)
         let big = pendingScan.width * pendingScan.height > 0.5 * screen.width * screen.height
+        if big {
+            let info = ProcessInfo.processInfo
+            if info.isLowPowerModeEnabled || info.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
+                pendingScan = .null
+                pendingRecent = .null
+                return
+            }
+            guard now - lastWholeScan >= 3 else { return }
+            lastWholeScan = now
+        }
         let area = big ? screen : pendingScan.insetBy(dx: -64, dy: -64).intersection(screen).integral
         // A whole-screen change (a switch of app or Space) is no hint where a dialog is.
         let recent: CGRect? = big || pendingRecent.isNull ? nil : pendingRecent
         pendingScan = .null
         pendingRecent = .null
         lastScan = now
+        let clicks = answers
 
-        let found = await Task.detached(priority: .utility) { () -> Popup? in
+        let result = await Task.detached(priority: .utility) { () -> PopupReader.Result? in
             guard let image = Self.image(of: box, in: area) else { return nil }
             return PopupReader.read(image, origin: area.origin, screen: box.size, recent: recent)
         }.value
-        guard surface?.surface === box.surface, status == .connected else { return }
+        // Superseded: another connection or framebuffer, or a button was clicked meanwhile (this
+        // read may show the dialog from before the click).
+        guard surface?.surface === box.surface, status == .connected, clicks == answers else {
+            popupChecking = false
+            return
+        }
+        let found = result?.popup
         // It changed while it was read: read it again.
-        if let found, updates.changed(found.buttonsRect.insetBy(dx: -8, dy: -8), since: now) {
+        if let found, !buttonsUnchanged(found, in: box) {
             pendingScan = pendingScan.union(found.region)
             return
         }
@@ -595,42 +643,117 @@ final class VNCSession {
         if let found {
             if let dismissed = dismissedPopup, found.isSame(as: dismissed) { return }
             dismissedPopup = nil
-            if popup.map({ !$0.isSame(as: found) || $0.asksForPassword != found.asksForPassword }) ?? true { popup = found }
+            popupNote = note(for: found, now: now)
+            if popupNote == .passwordRefused { requestPasswordEntry() }
+            if popup != found { popup = found }
+            popupPicture = result?.picture.map { UIImage(cgImage: $0, scale: 2, orientation: .up) }
             popupReadAt = now
+            if let wanted = pendingAnswer, now - wanted.t < 4,
+               let b = found.buttons.first(where: { $0.label == wanted.label && $0.center.distance(to: wanted.at) < 24 }) {
+                // Tapped while it was being checked: the same button is still there, so click it.
+                pendingAnswer = nil
+                if canSendInput { click(b, in: found) }
+            }
         } else {
-            if let current = popup, area.contains(current.buttonsRect) { popup = nil }
+            if let current = popup, area.contains(current.buttonsRect) {
+                popup = nil
+                popupPicture = nil
+                popupNote = nil
+            }
             if let dismissed = dismissedPopup, area.contains(dismissed.buttonsRect) { dismissedPopup = nil }
+            if let last = lastAnswer, now - last.t < 6, area.contains(last.popup.buttonsRect) {
+                lastAnswer = nil
+                answered += 1
+            }
         }
+        if let wanted = pendingAnswer, now - wanted.t >= 4 { pendingAnswer = nil }
     }
 
-    /// Clicks one of the offered dialog's buttons on the Mac, if it hasn't redrawn since it was
-    /// read (else it's read again first). Only while controlling: it's a click like any other.
+    private func note(for found: Popup, now: TimeInterval) -> PopupNote? {
+        if found.asksForPassword, let sent = passwordSentAt, now - sent < 8, popup?.isSame(as: found) == true {
+            passwordSentAt = nil
+            return .passwordRefused
+        }
+        if let last = lastAnswer, now - last.t < 6, found.isSame(as: last.popup) {
+            lastAnswer = nil
+            return .stillOpen
+        }
+        // The same dialog keeps its note until it changes.
+        if let popup, popup.isSame(as: found) { return popupNote }
+        return nil
+    }
+
+    /// The dialog's buttons look exactly as they did when read.
+    private func buttonsUnchanged(_ popup: Popup, in box: SurfaceBox) -> Bool {
+        popup.buttons.allSatisfy { $0.signature != 0 && Self.signature(of: $0, in: box) == $0.signature }
+    }
+
+    nonisolated static func signature(of button: PopupButton, in box: SurfaceBox) -> UInt64 {
+        let r = button.faceRect.intersection(CGRect(origin: .zero, size: box.size))
+        guard !r.isNull, let image = image(of: box, in: r) else { return 0 }
+        return PopupReader.signature(of: r, in: image, origin: r.origin)
+    }
+
+    /// Clicks one of the offered dialog's buttons on the Mac. Tapping it is the choice to
+    /// control the Mac, so it takes control first (which still needs a fresh frame). It clicks
+    /// only if the button looks exactly as it did when read; otherwise the dialog is read again
+    /// and the same button, if it's still there, is clicked then.
     @discardableResult
     func answer(_ button: PopupButton) -> Bool {
         guard let popup, popup.buttons.contains(button) else { return false }
-        guard canSendInput else { noteBlockedInput(); return false }
-        if updates.changed(button.rect.insetBy(dx: -8, dy: -8), since: popupReadAt) {
+        if !canSendInput { requestControl() }
+        guard canSendInput, let box = surface else { noteBlockedInput(); return false }
+        guard button.signature != 0, Self.signature(of: button, in: box) == button.signature else {
             popupChecking = true
+            pendingAnswer = (button.label, button.center, ProcessInfo.processInfo.systemUptime)
             pendingScan = pendingScan.union(popup.region)
             lastScan = -.infinity
             return false
         }
+        click(button, in: popup)
+        return true
+    }
+
+    private func click(_ button: PopupButton, in popup: Popup) {
         movePointer(to: button.center)
-        click(.left)
-        self.popup = nil
-        // Look again in a moment: a dialog that ignored the click (some system approvals ignore
-        // remote clicks) is offered again rather than silently left behind.
-        pendingScan = pendingScan.union(popup.region)
-        lastScan = ProcessInfo.processInfo.systemUptime
+        buttonDown(.left)
+        leftPress = nil   // a dialog's button, not a click into text
+        buttonUp(.left)
+        didAnswer(popup)
+        // A Touch ID prompt's Use Password… brings up a password field: be ready to type.
+        if button.label == "Use Password..." { requestPasswordEntry() }
         viewport.follow(pointer)
         display?.viewportDidChange()
-        return true
+    }
+
+    /// For a dialog that ignored a click: Return presses its highlighted button from the keyboard.
+    func pressReturnForPopup() {
+        guard let popup else { return }
+        if !canSendInput { requestControl() }
+        guard canSendInput else { noteBlockedInput(); return }
+        press(.return)
+        didAnswer(popup)
+    }
+
+    private func didAnswer(_ popup: Popup) {
+        let now = ProcessInfo.processInfo.systemUptime
+        answers += 1
+        lastAnswer = (popup, now)
+        self.popup = nil
+        popupPicture = nil
+        popupNote = nil
+        // Look again in a moment: gone means answered; still there means it ignored the click
+        // (some system approvals ignore remote clicks), and the card says so.
+        pendingScan = pendingScan.union(popup.region)
+        lastScan = now
     }
 
     /// Hides the offered dialog until a different one appears.
     func dismissPopup() {
         dismissedPopup = popup
         popup = nil
+        popupPicture = nil
+        popupNote = nil
     }
 
     /// Zooms in on the offered dialog.
@@ -643,12 +766,19 @@ final class VNCSession {
     /// The dialog wants a password: the screen opens hidden typing (iOS Passwords can fill it).
     func requestPasswordEntry() { passwordRequests += 1 }
 
+    /// A hidden password just went in with Return: if its dialog stays, the card says so.
+    func notePasswordSent() { passwordSentAt = ProcessInfo.processInfo.systemUptime }
+
     private func forgetPopup() {
         popup = nil
+        popupPicture = nil
+        popupNote = nil
         popupChecking = false
         dismissedPopup = nil
         pendingScan = .null
         pendingRecent = .null
+        pendingAnswer = nil
+        lastAnswer = nil
     }
 
     // MARK: View commands

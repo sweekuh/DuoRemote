@@ -94,13 +94,13 @@ struct WelcomeSheet: View {
     private var popUpsCard: some View {
         WelcomeCard(title: "Answering pop-ups", symbol: "macwindow") {
             VStack(alignment: .leading, spacing: 12) {
-                point("**Buttons for pop-ups:** when a dialog appears, its buttons show as big buttons under the Control switch, in the Mac's order. Tap one to click it on the Mac (while controlling). The screen is read on this \(AppInfo.device) only; turn it off in Settings.")
+                point("**Buttons for pop-ups:** when a dialog appears, a picture of it and its buttons show under the Control switch, in the Mac's order. Tap one to click it on the Mac; that takes control if you were only watching. Tap the picture to zoom to the dialog. It reads English button labels, on this \(AppInfo.device) only, and keeps nothing; turn it off in Settings.")
                 point("**Return** presses the highlighted (blue) button. **esc** presses Cancel.")
-                point("**Password prompts:** tap **Password** on the pop-up's buttons, or click the password field. Typing is hidden, and iOS Passwords can fill it from the key above the keyboard. Press Return to send it.")
+                point("**Password prompts:** tap **Type password** on the pop-up's buttons, or click the password field. Typing is hidden, and iOS Passwords can fill it from the key above the keyboard. Press Return to send it.")
                 point("**Tab between buttons:** on the Mac, turn on Keyboard navigation (System Settings → Keyboard). Then **tab** moves between a dialog's buttons and **space** presses the outlined one.")
                 point("**Touch ID prompts:** click **Use Password…** first.")
                 point("**Keychain prompts:** Allow lets that app in this once. Always Allow stops it asking again.")
-                point("**Some approvals may ignore remote clicks,** such as allowing a system extension in Privacy & Security. Those need someone at the Mac.")
+                point("**Some approvals may ignore remote clicks,** such as allowing a system extension in Privacy & Security. If a dialog is still open after a tap, the pop-up card says so and offers **Press Return**; if that doesn't work either, it needs someone at the Mac.")
                 point("**A Mac with no screen attached:** in System Settings → Energy, turn on Prevent automatic sleeping when the display is off, and Wake for network access. After a restart with FileVault on, the Mac must be unlocked at the Mac before Screen Sharing can connect.")
             }
         }

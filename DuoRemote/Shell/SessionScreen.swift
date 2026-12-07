@@ -130,7 +130,7 @@ struct SessionScreen: View {
                 // Laptop pose: the text box floats on the keyboard's top edge, or above the key
                 // strip in keyboard mode (keyboard avoidance is off in laptop pose, so it's placed
                 // by hand).
-                if let f = laptopFold, passwordSentID != nil, !composeShown {
+                if let f = laptopFold, passwordSentID != nil, !composeShown, session.popup == nil {
                     let stripTop = deckMode == .keyboard ? f.minY - max((Self.stripHeight - f.height) / 2, 0) : .infinity
                     let top = min(keyboardTop ?? fullSize.height, stripTop)
                     PasswordSentChip(retry: typePasswordAgain)
@@ -202,6 +202,7 @@ struct SessionScreen: View {
     }
 
     private func passwordSent() {
+        session.notePasswordSent()
         closedAfterPassword = true
         withAnimation(.snappy) { composeShown = false }
         passwordSentID = UUID()
@@ -285,7 +286,8 @@ struct SessionScreen: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !barCollapsed {
                     VStack(spacing: 6) {
-                        if passwordSentID != nil, !composeShown {
+                        // The pop-up card says this itself, from what's on the Mac.
+                        if passwordSentID != nil, !composeShown, session.popup == nil {
                             PasswordSentChip(retry: typePasswordAgain)
                                 .transition(.opacity)
                         }
@@ -525,37 +527,70 @@ private struct PopupCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 4) {
-                Label(session.popupChecking ? "Checking the Mac's screen…" : "Pop-up on the Mac", systemImage: "macwindow")
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Label(headline, systemImage: session.popupNote == nil ? "macwindow" : "exclamationmark.circle")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .foregroundStyle(session.popupNote == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 Spacer(minLength: 4)
-                Button("Show the pop-up", systemImage: "plus.magnifyingglass") {
-                    withAnimation(.snappy) { session.showPopup() }
-                }
-                .frame(width: 44, height: 36)
                 Button("Hide these buttons", systemImage: "xmark") {
                     withAnimation(.snappy) { session.dismissPopup() }
                 }
-                .frame(width: 44, height: 36)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .font(.footnote.weight(.semibold))
+                .frame(width: 44, height: 32)
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .font(.footnote.weight(.semibold))
 
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { chips }
-                VStack(alignment: .leading, spacing: 8) { chips }
+            // What's being asked, as the Mac shows it, so nobody answers blind. Tap to zoom to it.
+            if let picture = session.popupPicture {
+                Button {
+                    withAnimation(.snappy) { session.showPopup() }
+                } label: {
+                    Image(uiImage: picture)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 170)
+                        .clipShape(.rect(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Picture of the pop-up")
+                .accessibilityHint("Zooms the Mac's screen to it")
+            }
+
+            if let detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Group {
+                if popup.asksForPassword {
+                    Button {
+                        session.requestPasswordEntry()
+                    } label: {
+                        Label("Type password", systemImage: "key.fill").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass)
+                    .accessibilityHint("Opens hidden typing for the Mac's password")
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { chips(fill: false) }
+                    VStack(spacing: 8) { chips(fill: true) }
+                }
+                if session.popupNote == .stillOpen, popup.buttons.contains(where: \.isDefault) {
+                    Button {
+                        session.pressReturnForPopup()
+                    } label: {
+                        Label("Press Return", systemImage: "return").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glass)
+                    .accessibilityHint("Presses the highlighted button with the keyboard instead")
+                }
             }
             .controlSize(.large)
             .disabled(session.popupChecking)
-
-            if !session.canSendInput {
-                Text("Observing · tap Control, then a button")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
         .padding(.leading, 12)
         .padding([.trailing, .vertical], 8)
@@ -564,23 +599,39 @@ private struct PopupCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Pop-up on the Mac")
         .sensoryFeedback(.impact(weight: .light), trigger: popup.buttons.map(\.label))
+        .sensoryFeedback(.warning, trigger: session.popupNote) { _, new in new != nil }
         .onAppear { announce() }
         .onChange(of: popup.buttons.map(\.label)) { _, _ in announce() }
+        .onChange(of: session.popupNote) { _, note in
+            if note != nil { AccessibilityNotification.Announcement(headline).post() }
+        }
     }
 
-    @ViewBuilder private var chips: some View {
-        if popup.asksForPassword {
-            Button("Password", systemImage: "key.fill") { session.requestPasswordEntry() }
-                .buttonStyle(.glass)
-                .accessibilityHint("Opens hidden typing for the Mac's password")
+    private var headline: String {
+        if session.popupChecking { return "Checking the Mac's screen…" }
+        switch session.popupNote {
+        case .stillOpen: return "Still open after the click"
+        case .passwordRefused: return "The Mac didn't take that password"
+        case nil: return "Pop-up on the Mac"
         }
+    }
+
+    private var detail: String? {
+        switch session.popupNote {
+        case .stillOpen: "Some Mac dialogs ignore remote clicks. Try Return; if it stays open, it needs someone at the Mac."
+        case .passwordRefused: "Hidden typing is open again. Check Caps Lock, then type it once more."
+        case nil: nil
+        }
+    }
+
+    @ViewBuilder private func chips(fill: Bool) -> some View {
         ForEach(Array(popup.buttons.enumerated()), id: \.offset) { _, b in
             if b.isDefault {
-                Button(b.label) { session.answer(b) }
+                Button { session.answer(b) } label: { Text(b.label).frame(maxWidth: fill ? .infinity : nil) }
                     .buttonStyle(.glassProminent)
                     .accessibilityHint("Default button. Clicks it on the Mac")
             } else {
-                Button(b.label) { session.answer(b) }
+                Button { session.answer(b) } label: { Text(b.label).frame(maxWidth: fill ? .infinity : nil) }
                     .buttonStyle(.glass)
                     .accessibilityHint("Clicks it on the Mac")
             }
@@ -590,6 +641,18 @@ private struct PopupCard: View {
     private func announce() {
         let names = popup.buttons.map(\.label).formatted(.list(type: .or))
         AccessibilityNotification.Announcement("Pop-up on the Mac: \(names)").post()
+    }
+}
+
+/// A clicked dialog went away.
+private struct AnsweredBadge: View {
+    var body: some View {
+        Label("Answered", systemImage: "checkmark.circle.fill")
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+            .glassEffect(.regular, in: .capsule)
+            .accessibilityHidden(true)
     }
 }
 
@@ -644,6 +707,8 @@ private struct FloatingChrome: View {
     @State private var noticeShown = false
     /// Connected, but no frame for a while.
     @State private var screenStalled = false
+    /// A clicked dialog just went away.
+    @State private var answeredShown = false
 
     private var waitingForScreen: Bool { session.status == .connected && !session.gate.hasFreshFrame }
 
@@ -662,23 +727,29 @@ private struct FloatingChrome: View {
                             ControlModePill(session: session)
                             ZoomButton(session: session)
                         }
+                        // This corner is where a Mac window's close and minimise buttons often
+                        // are: step aside while the pointer is under it, and let touches through.
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.chromeFrame = $0 }
+                        .opacity(session.pointerUnderChrome ? 0.12 : 1)
+                        .allowsHitTesting(!session.pointerUnderChrome)
+                        .animation(.easeOut(duration: 0.15), value: session.pointerUnderChrome)
+                        // The card stays put and tappable wherever the pointer goes, and nothing
+                        // is inserted above it, so a chip never moves under a finger.
+                        if let popup = session.popup {
+                            PopupCard(session: session, popup: popup)
+                                .frame(maxWidth: min(420, max(region.width - 24, 0)), alignment: .leading)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        } else if answeredShown {
+                            AnsweredBadge()
+                                .transition(.scale.combined(with: .opacity))
+                        }
                         if noticeShown {
                             BlockedInputNotice(session: session)
                                 .transition(.move(edge: .top).combined(with: .opacity))
                         }
-                        if let popup = session.popup {
-                            PopupCard(session: session, popup: popup)
-                                .frame(maxWidth: min(360, max(region.width - 24, 0)), alignment: .leading)
-                                .transition(.move(edge: .top).combined(with: .opacity))
-                        }
                     }
                     .animation(.snappy, value: session.popup)
-                    // This corner is where a Mac window's close and minimise buttons often are:
-                    // step aside while the pointer is under it, and let touches through.
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.chromeFrame = $0 }
-                    .opacity(session.pointerUnderChrome ? 0.12 : 1)
-                    .allowsHitTesting(!session.pointerUnderChrome)
-                    .animation(.easeOut(duration: 0.15), value: session.pointerUnderChrome)
+                    .animation(.snappy, value: answeredShown)
                     .padding([.top, .leading], 12)
                     .frame(width: region.width, height: region.height, alignment: .topLeading)
                     .offset(x: region.minX, y: region.minY)
@@ -714,6 +785,14 @@ private struct FloatingChrome: View {
             withAnimation(.snappy) { noticeShown = false }
         }
         .sensoryFeedback(.warning, trigger: noticeID)
+        .task(id: session.answered) {
+            guard session.answered > 0 else { return }
+            answeredShown = true
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            answeredShown = false
+        }
+        .sensoryFeedback(.success, trigger: session.answered)
         .onChange(of: session.gate.mode) { _, mode in
             if mode == .control { withAnimation(.snappy) { noticeShown = false } }
         }

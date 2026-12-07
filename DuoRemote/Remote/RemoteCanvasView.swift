@@ -45,6 +45,7 @@ final class RemoteCanvasView: UIView, SessionDisplay {
     private var loupeAvoidsFinger = false
     /// The pointer position last checked against the floating controls.
     private var chromeCheckedPointer: CGPoint?
+    private var chromeCheckedFrame: CGRect = .null
     #if DEBUG
     /// Screenshot aids: freeze an effect mid-way (`-fxFrost`, `-fxLoupe`, `-fxMaterialise`, `-fxRipple`).
     private static let fxPreview = Set(ProcessInfo.processInfo.arguments.filter { $0.hasPrefix("-fx") })
@@ -202,8 +203,11 @@ final class RemoteCanvasView: UIView, SessionDisplay {
             if session.pointerUnderChrome { session.pointerUnderChrome = false }
             return
         }
-        guard session.pointer != chromeCheckedPointer else { return }
+        // Rechecked when the controls change size too (a card came or went), not only when the
+        // pointer moves, or they could stay faded and untappable.
+        guard session.pointer != chromeCheckedPointer || session.chromeFrame != chromeCheckedFrame else { return }
         chromeCheckedPointer = session.pointer
+        chromeCheckedFrame = session.chromeFrame
         let p = convert(session.viewport.toView(session.pointer), to: nil)
         let under = session.chromeFrame.insetBy(dx: -16, dy: -16).contains(p)
         if under != session.pointerUnderChrome { session.pointerUnderChrome = under }

@@ -11,7 +11,6 @@ struct SessionMenu: View {
     @State private var continueToCopy = false
     @AppStorage("hasSeenCopyTextIntro") private var hasSeenCopyIntro = false
     @AppStorage("autoCompose") private var autoCompose = true
-    @AppStorage("popupHelper") private var popupHelper = true
     @State private var showPopupHelp = false
 
     private func openCopyText() {
@@ -27,9 +26,6 @@ struct SessionMenu: View {
             .pickerStyle(.menu)
             Toggle(isOn: $autoCompose) {
                 Label("Text box on click into text", systemImage: "character.cursor.ibeam")
-            }
-            Toggle(isOn: $popupHelper) {
-                Label("Buttons for pop-ups", systemImage: "macwindow.badge.plus")
             }
             Section {
                 Button("Actual pixels", systemImage: "1.magnifyingglass") { session.zoomToActualPixels() }
