@@ -83,7 +83,7 @@ struct SettingsView: View {
     }
 }
 
-/// A live swatch of the current palette and the sun's elevation, e.g. "Sun 14° · afternoon".
+/// A swatch of the current palette and the time of day it follows, e.g. "Afternoon".
 private struct SkyPreview: View {
     var body: some View {
         let t = SkyTheme.shared
@@ -91,9 +91,8 @@ private struct SkyPreview: View {
             Capsule()
                 .fill(LinearGradient(colors: t.rim, startPoint: .leading, endPoint: .trailing))
                 .frame(width: 72, height: 14)
-                .shadow(color: t.rim[1].opacity(0.6), radius: 5)
-            Text(t.following ? "Sun \(Int(t.elevation.rounded()))° · \(t.phaseName)" : "Fixed neon palette")
-                .font(.footnote.monospacedDigit())
+            Text(t.following ? t.phaseName.capitalized : "Fixed neon palette")
+                .font(.footnote)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }

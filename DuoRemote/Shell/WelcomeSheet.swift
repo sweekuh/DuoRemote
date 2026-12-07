@@ -30,7 +30,7 @@ struct WelcomeSheet: View {
         }
         .onAppear { if startAt != .top { reader.scrollTo(startAt, anchor: .top) } }
         }
-        .background { WelcomeBackground() }
+        .background(Color(.systemGroupedBackground))
         .safeAreaBar(edge: .bottom) {
             Button(action: onDone) {
                 Text("Done")
@@ -40,7 +40,6 @@ struct WelcomeSheet: View {
             .buttonStyle(.glassProminent)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
-            .tint(.indigo)
             .frame(maxWidth: 600)
             .padding(.horizontal, 20)
             .padding(.vertical, 10)
@@ -55,8 +54,7 @@ struct WelcomeSheet: View {
                 .font(.system(size: 30, weight: .medium))
                 .foregroundStyle(.white)
                 .frame(width: 64, height: 64)
-                .background(LinearGradient(colors: [.indigo, .cyan], startPoint: .topLeading, endPoint: .bottomTrailing),
-                            in: .rect(cornerRadius: 20, style: .continuous))
+                .background(Color.accentColor, in: .rect(cornerRadius: 20, style: .continuous))
                 .accessibilityHidden(true)
             Text("Welcome to \(AppInfo.name)")
                 .font(.system(.largeTitle, design: .rounded, weight: .bold))
@@ -82,7 +80,7 @@ struct WelcomeSheet: View {
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
-                .background(LinearGradient(colors: [.indigo, .blue], startPoint: .top, endPoint: .bottom), in: .circle)
+                .background(Color.accentColor, in: .circle)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.weight(.semibold))
                 Text(detail).font(.subheadline).foregroundStyle(.secondary)
@@ -215,16 +213,6 @@ private struct WelcomeCard<Content: View>: View {
     }
 }
 
-private struct WelcomeBackground: View {
-    var body: some View {
-        ZStack(alignment: .top) {
-            Color(.systemGroupedBackground)
-            RadialGradient(colors: [.indigo.opacity(0.30), .clear], center: .topLeading, startRadius: 0, endRadius: 420)
-            RadialGradient(colors: [.cyan.opacity(0.18), .clear], center: .topTrailing, startRadius: 0, endRadius: 380)
-        }
-        .ignoresSafeArea()
-    }
-}
 
 /// Setup and help copy shared by the welcome sheet and the empty hosts screen.
 nonisolated enum SetupText {

@@ -161,17 +161,10 @@ private struct HeroHeader: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(AppInfo.name)
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                    .foregroundStyle(LinearGradient(colors: [.primary, .primary.opacity(0.65)],
-                                                    startPoint: .leading, endPoint: .trailing))
-                    .minimumScaleFactor(0.7)
-                    .lineLimit(1)
-                Text("Your Macs, always within reach.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
+            Text(AppInfo.name)
+                .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                .minimumScaleFactor(0.7)
+                .lineLimit(1)
             Spacer(minLength: 8)
             HStack(spacing: 10) {
                 if !reports.isEmpty {
@@ -204,34 +197,17 @@ private struct HeroHeader: View {
 
 // MARK: - Cards
 
-extension Host {
-    /// Accent gradient for the host's icon tile.
-    var tintColors: [Color] {
-        switch symbolName {
-        case "macmini": [.indigo, .purple]
-        case "laptopcomputer": [.teal, .blue]
-        case "macstudio": [.pink, .indigo]
-        case "display": [.green, .teal]
-        default: [.orange, .pink]
-        }
-    }
-}
-
+/// The kind of Mac, by its symbol: the symbol tells them apart, so the tile stays plain.
 private struct SymbolTile: View {
     let symbol: String
-    let colors: [Color]
     var size: CGFloat = 60
 
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: size * 0.46, weight: .medium))
-            .foregroundStyle(.white)
+            .foregroundStyle(.primary)
             .frame(width: size, height: size)
-            .background(
-                LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing),
-                in: .rect(cornerRadius: size * 0.3, style: .continuous)
-            )
-            .shadow(color: colors[0].opacity(0.35), radius: 8, y: 4)
+            .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: size * 0.3, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -246,31 +222,6 @@ private struct PressStyle: ButtonStyle {
 }
 
 /// The status dot; when online it gives a calm heartbeat pulse with an expanding ring.
-private struct HeartbeatDot: View {
-    let color: Color
-    let beating: Bool
-
-    var body: some View {
-        let dot = Circle().fill(color).frame(width: 8, height: 8)
-        if beating && SkyTheme.shared.motion {
-            dot.keyframeAnimator(initialValue: 0.0, repeating: true) { view, p in
-                view
-                    .scaleEffect(1 + 0.25 * sin(.pi * min(p * 2, 1)))
-                    .background {
-                        Circle().stroke(color, lineWidth: 1.5)
-                            .scaleEffect(1 + 1.6 * p)
-                            .opacity(0.6 * (1 - p))
-                    }
-            } keyframes: { _ in
-                LinearKeyframe(1.0, duration: 0.9)
-                LinearKeyframe(1.0, duration: 1.1)
-            }
-        } else {
-            dot
-        }
-    }
-}
-
 private struct StatusPill: View {
     let state: ReachabilityState
     var connecting = false
@@ -297,7 +248,7 @@ private struct StatusPill: View {
             if connecting || state == .checking {
                 ProgressView().controlSize(.mini)
             } else {
-                HeartbeatDot(color: color, beating: state == .online)
+                Circle().fill(color).frame(width: 8, height: 8)
             }
             Text(title).font(.caption.weight(.semibold))
         }
@@ -338,7 +289,7 @@ private struct HostCard: View {
             } label: {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(alignment: .center, spacing: 14) {
-                        SymbolTile(symbol: host.symbolName, colors: host.tintColors)
+                        SymbolTile(symbol: host.symbolName)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(host.name).font(.headline).lineLimit(1)
                             Text(subtitle)
@@ -360,18 +311,7 @@ private struct HostCard: View {
                 }
                 .padding(18)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background {
-                    ZStack {
-                        Color(.secondarySystemGroupedBackground)
-                        LinearGradient(colors: host.tintColors.map { $0.opacity(0.16) },
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                    }
-                    .clipShape(.rect(cornerRadius: 28, style: .continuous))
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .strokeBorder(host.tintColors[0].opacity(0.25), lineWidth: 1)
-                }
+                .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 28, style: .continuous))
                 .contentShape(.rect(cornerRadius: 28, style: .continuous))
             }
             .buttonStyle(PressStyle())
@@ -446,7 +386,7 @@ private struct GettingStartedSteps: View {
                 .font(.subheadline.weight(.bold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
-                .background(LinearGradient(colors: [.indigo, .blue], startPoint: .top, endPoint: .bottom), in: .circle)
+                .background(Color.accentColor, in: .circle)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.weight(.semibold))
                 Text(detail).font(.subheadline).foregroundStyle(.secondary)
@@ -483,13 +423,7 @@ private struct OnboardingCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            SymbolTile(symbol: "macbook.and.iphone", colors: [.indigo, .cyan], size: 64)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Get started").font(.title2.bold())
-                Text("Three steps and your Mac is on your \(AppInfo.device).")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
+            Text("Get started").font(.title2.bold())
             GettingStartedSteps()
             Button(action: onAdd) {
                 Text("Add your first Mac")
@@ -499,7 +433,6 @@ private struct OnboardingCard: View {
             .buttonStyle(.glassProminent)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
-            .tint(.indigo)
             Button(action: onDemo) {
                 Label("Try the demo first", systemImage: "play.rectangle")
                     .font(.headline)
@@ -514,18 +447,7 @@ private struct OnboardingCard: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            ZStack {
-                Color(.secondarySystemGroupedBackground)
-                LinearGradient(colors: [.indigo.opacity(0.14), .cyan.opacity(0.10)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-            }
-            .clipShape(.rect(cornerRadius: 32, style: .continuous))
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 32, style: .continuous)
-                .strokeBorder(.indigo.opacity(0.25), lineWidth: 1)
-        }
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 32, style: .continuous))
     }
 }
 
@@ -746,8 +668,7 @@ private struct SymbolPicker: View {
                         .frame(maxWidth: .infinity, minHeight: 52)
                         .background(
                             selected
-                                ? AnyShapeStyle(LinearGradient(colors: Host(name: "", hostname: "", username: "", symbol: name).tintColors,
-                                                               startPoint: .topLeading, endPoint: .bottomTrailing))
+                                ? AnyShapeStyle(Color.accentColor)
                                 : AnyShapeStyle(Color(.tertiarySystemFill)),
                             in: .rect(cornerRadius: 14, style: .continuous)
                         )
