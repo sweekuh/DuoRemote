@@ -11,6 +11,8 @@ struct SessionMenu: View {
     @State private var continueToCopy = false
     @AppStorage("hasSeenCopyTextIntro") private var hasSeenCopyIntro = false
     @AppStorage("autoCompose") private var autoCompose = true
+    @AppStorage("popupHelper") private var popupHelper = true
+    @State private var showPopupHelp = false
 
     private func openCopyText() {
         if let img = session.visibleSnapshot() { liveText = LiveTextImage(image: img) }
@@ -26,6 +28,9 @@ struct SessionMenu: View {
             Toggle(isOn: $autoCompose) {
                 Label("Text box on click into text", systemImage: "character.cursor.ibeam")
             }
+            Toggle(isOn: $popupHelper) {
+                Label("Buttons for pop-ups", systemImage: "macwindow.badge.plus")
+            }
             Section {
                 Button("Actual pixels", systemImage: "1.magnifyingglass") { session.zoomToActualPixels() }
             }
@@ -36,6 +41,7 @@ struct SessionMenu: View {
             }
             Section {
                 Button("Scroll speed…", systemImage: "arrow.up.and.down.text.horizontal") { showScrollSpeed = true }
+                Button("Help with pop-ups", systemImage: "questionmark.circle") { showPopupHelp = true }
                 Button("Connection log", systemImage: "list.bullet.rectangle") { showLog = true }
             }
             Section {
@@ -48,6 +54,7 @@ struct SessionMenu: View {
                 .contentShape(.rect)
         }
         .sheet(isPresented: $showLog) { ConnectionLogView(session: session) }
+        .sheet(isPresented: $showPopupHelp) { WelcomeSheet(startAt: .popUps) { showPopupHelp = false } }
         .sheet(isPresented: $showScrollSpeed) { ScrollSpeedSheet(session: session, coordinator: coordinator) }
         .fullScreenCover(item: $liveText) { LiveTextSheet(image: $0.image) }
         #if DEBUG

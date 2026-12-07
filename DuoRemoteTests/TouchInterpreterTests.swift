@@ -88,6 +88,22 @@ struct TouchInterpreterTests {
         #expect(t.update(touches: [:], time: 2.1).isEmpty)
     }
 
+    /// A slow click whose thumb flattens a few points after the hold is still a click, not a drag.
+    @Test mutating func slowPressThatRollsAfterTheHoldStillClicks() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        #expect(t.tick(time: 0.46) == [.grabbed])
+        #expect(t.update(touches: [0: CGPoint(x: 105, y: 102)], time: 0.6).isEmpty)
+        #expect(t.update(touches: [:], time: 0.8) == [.click(.left, at: nil)])
+    }
+
+    /// Once the finger has rested, the lightest move drags.
+    @Test mutating func afterRestingALightMoveDrags() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.tick(time: 0.46)
+        let move = t.update(touches: [0: CGPoint(x: 104, y: 100)], time: 1.2)
+        #expect(move.first == .buttonDown(at: nil))
+    }
+
     /// Resting, then a second finger to pinch for a closer look: still no click.
     @Test mutating func pinchingAfterAHoldNeverClicks() {
         _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
@@ -169,13 +185,13 @@ struct TouchInterpreterTests {
         #expect(t.update(touches: [:], time: 0.48) == [.settle(undoMoves: 2)])
     }
 
-    /// Hold to press a button, then lift: the release goes where the press was aimed.
+    /// Rest, press a button with a light move, then lift: the release goes where the press was aimed.
     @Test mutating func rollBeforeReleaseIsUndone() {
         _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
         _ = t.tick(time: 0.46)
-        _ = t.update(touches: [0: CGPoint(x: 103, y: 101)], time: 0.51)
-        _ = t.update(touches: [0: CGPoint(x: 106, y: 103)], time: 0.53)
-        #expect(t.update(touches: [:], time: 0.54) == [.settle(undoMoves: 2), .buttonUp])
+        _ = t.update(touches: [0: CGPoint(x: 103, y: 101)], time: 1.21)
+        _ = t.update(touches: [0: CGPoint(x: 106, y: 103)], time: 1.23)
+        #expect(t.update(touches: [:], time: 1.24) == [.settle(undoMoves: 2), .buttonUp])
     }
 
     @Test mutating func flickIsKept() {
@@ -493,7 +509,7 @@ struct ComposeAndNamingTests {
         s.viewport.setBounds(CGSize(width: 400, height: 300), insets: .zero, displayScale: 3)
         #expect(s.viewport.isFit)
         s.toggleZoom()
-        #expect(abs(s.viewport.scale - Viewport.readableScale) < 1e-9)
+        #expect(abs(s.viewport.scale - Viewport.readableScale(contentWidth: 2880)) < 1e-9)
         let centre = s.viewport.toView(s.pointer)
         #expect(abs(centre.x - 200) < 1 && abs(centre.y - 150) < 1)
         s.toggleZoom()
@@ -512,5 +528,174 @@ struct ViewportFitTests {
         s.viewport.setBounds(CGSize(width: 400, height: 300), insets: .zero, displayScale: 3)
         #expect(s.viewport.scale >= s.viewport.fitScale)
         #expect(s.viewport.isFit == (abs(s.viewport.scale - s.viewport.fitScale) < 0.0001))
+    }
+}
+
+/// Finding a Mac dialog's buttons in recognised text.
+@MainActor
+struct PopupScoutTests {
+    private func button(_ label: String, x: CGFloat, y: CGFloat = 500, w: CGFloat = 80, h: CGFloat = 24,
+                        isDefault: Bool = false) -> PopupButton {
+        PopupButton(label: label, rect: CGRect(x: x, y: y, width: w, height: h), isDefault: isDefault)
+    }
+    private let screen = CGSize(width: 2880, height: 1800)
+
+    @Test func aLineOfLabelsIsButtons() {
+        let m = PopupScout.labelMatches(in: "Don\u{2019}t Allow   Allow")
+        #expect(m?.map(\.label) == ["Don't Allow", "Allow"])
+        #expect(m?.first?.range == 0..<11)
+        #expect(m?.last?.range == 14..<19)
+    }
+
+    @Test func aSentenceIsNotButtons() {
+        #expect(PopupScout.labelMatches(in: "Allow apps to access your Documents") == nil)
+        #expect(PopupScout.labelMatches(in: "Openness") == nil)
+        #expect(PopupScout.labelMatches(in: "Dont Allow  Allow") == nil)
+    }
+
+    @Test func aDroppedSpaceStillMatches() {
+        #expect(PopupScout.labelMatches(in: "Don'tAllow")?.map(\.label) == ["Don't Allow"])
+        #expect(PopupScout.labelMatches(in: "Always  Allow  Deny")?.map(\.label) == ["Always Allow", "Deny"])
+    }
+
+    @Test func anEllipsisMapsBackToTheLine() {
+        let m = PopupScout.labelMatches(in: "Cancel  Use Password\u{2026}")
+        #expect(m?.map(\.label) == ["Cancel", "Use Password..."])
+        #expect(m?.last?.range == 8..<21)
+    }
+
+    @Test func twoButtonsSideBySideAreAPopup() {
+        let lines = [PopupScout.Line(text: "Photo Tidy would like to access files", rect: CGRect(x: 300, y: 400, width: 500, height: 30))]
+        let p = PopupScout.popup(buttons: [button("Allow", x: 600, isDefault: true), button("Don't Allow", x: 400, w: 130)],
+                                 lines: lines, recent: nil, screen: screen)
+        #expect(p?.buttons.map(\.label) == ["Don't Allow", "Allow"])
+        #expect(p?.region.contains(CGPoint(x: 500, y: 415)) == true)
+        #expect(p?.asksForPassword == false)
+    }
+
+    @Test func stackedButtonsAreAPopupTopToBottom() {
+        let bs = [button("Cancel", x: 460, y: 620, w: 80), button("Always Allow", x: 425, y: 500, w: 150),
+                  button("Allow", x: 470, y: 560, w: 60, isDefault: true)]
+        #expect(PopupScout.popup(buttons: bs, lines: [], recent: nil, screen: screen)?.buttons.map(\.label)
+                == ["Always Allow", "Allow", "Cancel"])
+    }
+
+    @Test func leftAlignedMenuItemsAreNotAStack() {
+        let bs = [button("Close", x: 100, y: 300, w: 60), button("Save", x: 100, y: 330, w: 48)]
+        #expect(PopupScout.popup(buttons: bs, lines: [], recent: nil, screen: screen) == nil)
+    }
+
+    @Test func aLoneButtonNeedsAFreshDefaultButton() {
+        let ok = button("OK", x: 600, isDefault: true)
+        let here = CGRect(x: 300, y: 300, width: 500, height: 300)
+        #expect(PopupScout.popup(buttons: [ok], lines: [], recent: nil, screen: screen) == nil)
+        #expect(PopupScout.popup(buttons: [button("Delete", x: 600)], lines: [], recent: here, screen: screen) == nil)
+        #expect(PopupScout.popup(buttons: [ok], lines: [], recent: here, screen: screen)?.buttons == [ok])
+    }
+
+    @Test func aMisreadButtonBesideTheOthersMeansNone() {
+        let lines = [PopupScout.Line(text: "Dony Allow", rect: CGRect(x: 400, y: 500, width: 130, height: 24))]
+        let p = PopupScout.popup(buttons: [button("Allow", x: 600, isDefault: true), button("Always Allow", x: 700, w: 150)],
+                                 lines: lines, recent: nil, screen: screen)
+        #expect(p == nil)
+    }
+
+    @Test func passwordPromptsAreNoticed() {
+        let lines = [PopupScout.Line(text: "Enter your password to allow this.", rect: CGRect(x: 380, y: 420, width: 400, height: 26))]
+        let p = PopupScout.popup(buttons: [button("Cancel", x: 400), button("OK", x: 600, isDefault: true)],
+                                 lines: lines, recent: nil, screen: screen)
+        #expect(p?.asksForPassword == true)
+    }
+
+    @Test func theSameDialogReadAgainIsTheSame() {
+        let a = Popup(buttons: [button("Cancel", x: 400), button("OK", x: 600)], region: .zero, asksForPassword: false)
+        let b = Popup(buttons: [button("Cancel", x: 403), button("OK", x: 602)], region: .zero, asksForPassword: false)
+        let c = Popup(buttons: [button("Cancel", x: 400), button("Delete", x: 600)], region: .zero, asksForPassword: false)
+        #expect(a.isSame(as: b))
+        #expect(!a.isSame(as: c))
+    }
+
+    @Test func accentIsSaturatedNotGrey() {
+        #expect(PopupScout.isAccent(red: 10, green: 115, blue: 242))
+        #expect(!PopupScout.isAccent(red: 220, green: 220, blue: 220))
+        #expect(!PopupScout.isAccent(red: 40, green: 40, blue: 60))
+    }
+
+    @Test func updatesAreTrackedByArea() {
+        let u = UpdateTracker()
+        u.reset(size: screen)
+        u.record(CGRect(x: 0, y: 0, width: 100, height: 100), at: 1)
+        #expect(u.settledBurst(at: 1.1) == nil)   // still drawing
+        #expect(u.settledBurst(at: 2) == nil)     // too small to be a dialog
+        u.record(CGRect(x: 1000, y: 800, width: 400, height: 300), at: 3)
+        #expect(u.settledBurst(at: 4) == CGRect(x: 1000, y: 800, width: 400, height: 300))
+        #expect(u.settledBurst(at: 5) == nil)     // reported once
+        #expect(u.changed(CGRect(x: 1100, y: 900, width: 10, height: 10), since: 2))
+        #expect(!u.changed(CGRect(x: 1100, y: 900, width: 10, height: 10), since: 3))
+        #expect(!u.changed(CGRect(x: 2000, y: 100, width: 50, height: 50), since: 0))
+    }
+}
+
+/// The pop-up helper end to end on the demo screen's dialog (on-device text recognition).
+@MainActor
+struct PopupSessionTests {
+    @Test func theDemoDialogIsFoundWithItsDefaultButton() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        let popup = try #require(s.popup)
+        #expect(popup.buttons.map(\.label) == ["Don't Allow", "Allow"])
+        #expect(popup.buttons.map(\.isDefault) == [false, true])
+        #expect(DemoFramebuffer.dialogButtons.allow.contains(popup.buttons[1].center))
+        #expect(DemoFramebuffer.dialogButtons.dontAllow.contains(popup.buttons[0].center))
+        #expect(!popup.asksForPassword)
+    }
+
+    @Test func answeringNeedsControlAndAnUnchangedButton() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        let allow = try #require(s.popup?.buttons.last)
+        #expect(!s.answer(allow))            // observing: nothing clicked
+        #expect(s.lastBlockedInput != nil)
+        s.requestControl()
+        s.updates.record(allow.rect, at: 150)  // the button redrew after it was read
+        #expect(!s.answer(allow))
+        #expect(s.popupChecking)
+        await s.lookForPopup(now: 200)
+        let again = try #require(s.popup?.buttons.last)
+        #expect(!s.popupChecking)
+        #expect(s.answer(again))
+        #expect(s.popup == nil)
+        #expect(DemoFramebuffer.dialogButtons.allow.contains(s.pointer))
+    }
+
+    @Test func aDismissedDialogStaysDismissed() async {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        s.dismissPopup()
+        #expect(s.popup == nil)
+        s.updates.record(CGRect(origin: .zero, size: CGSize(width: 2880, height: 1800)), at: 150)
+        await s.lookForPopup(now: 200)
+        #expect(s.popup == nil)
+    }
+
+    @Test func theZoomButtonShowsTheDialog() async {
+        let s = VNCSession.demo()
+        s.viewport.setBounds(CGSize(width: 400, height: 300), insets: .zero, displayScale: 3)
+        await s.lookForPopup(now: 100)
+        guard let region = s.popup?.region else { Issue.record("no pop-up"); return }
+        s.toggleZoom()
+        #expect(!s.viewport.isFit)
+        let shown = s.viewport.visibleRect
+        let a = s.viewport.toView(CGPoint(x: region.minX, y: region.minY))
+        let b = s.viewport.toView(CGPoint(x: region.maxX, y: region.maxY))
+        #expect(shown.contains(a) && shown.contains(b))
+    }
+
+    @Test func theHelperCanBeTurnedOff() async {
+        UserDefaults.standard.set(false, forKey: "popupHelper")
+        defer { UserDefaults.standard.removeObject(forKey: "popupHelper") }
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        #expect(s.popup == nil)
     }
 }

@@ -80,6 +80,15 @@ final class VNCSession {
     @ObservationIgnored var composeReturn: (owner: UUID, send: () -> Bool)?
     /// Zoomed in from the whole screen: the zoom button offers to go back out.
     private(set) var zoomedIn = false
+    /// A dialog on the Mac's screen, read on this device: its buttons are offered as big buttons.
+    /// Nothing read is logged, kept or sent anywhere.
+    private(set) var popup: Popup?
+    /// The offered dialog's buttons redrew since it was read: it's being read again.
+    private(set) var popupChecking = false
+    /// Bumped by the pop-up card's Password button: the screen opens hidden typing.
+    private(set) var passwordRequests = 0
+    /// Read live, so the Settings switch applies to a session that's already open.
+    var popupHelperEnabled: Bool { UserDefaults.standard.object(forKey: "popupHelper") as? Bool ?? true }
     /// Recent connection events (state, auth, framebuffer, clipboard) for the diagnostics sheet.
     private(set) var eventLog: [String] = []
 
@@ -93,6 +102,15 @@ final class VNCSession {
     @ObservationIgnored private(set) var surface: SurfaceBox?
     @ObservationIgnored private(set) var cursor: CursorBox?
     @ObservationIgnored let frameDirty = DirtyFlag()
+    /// Where the Mac's screen changed, fed by the connection; the pop-up helper reads from it.
+    @ObservationIgnored let updates = UpdateTracker()
+    @ObservationIgnored private var popupReadAt: TimeInterval = 0
+    @ObservationIgnored private var dismissedPopup: Popup?
+    @ObservationIgnored private var pendingScan = CGRect.null
+    @ObservationIgnored private var pendingRecent = CGRect.null
+    @ObservationIgnored private var lastScan: TimeInterval = -.infinity
+    /// When and where the left button went down, so a plain click into text can open the text box.
+    @ObservationIgnored private var leftPress: (t: TimeInterval, at: CGPoint)?
     @ObservationIgnored weak var display: SessionDisplay?
     /// Called with the pointer (framebuffer pixels) on every click or button press — the canvas
     /// uses it for click ripples, whichever surface the click came from.
@@ -129,6 +147,9 @@ final class VNCSession {
             framebufferSize = box.size
             viewport.setContentSize(box.size)
             pointer = CGPoint(x: box.size.width / 2, y: box.size.height / 2)
+            // As if the whole screen had just drawn, dialog included.
+            updates.reset(size: box.size)
+            updates.record(CGRect(origin: .zero, size: box.size), at: -1)
         }
         status = .connected
         // Starts observing, like a real Mac, so the demo teaches the switch.
@@ -177,7 +198,7 @@ final class VNCSession {
         let connection = VNCConnection(settings: settings)
         connection.isUnauthenticatedAccessAllowed = allowOtherAuth   // a Mac with no sign-in at all
         let bridge = ConnectionBridge(session: self, credentials: credentials, allowOtherAuth: allowOtherAuth,
-                                      dirty: frameDirty, log: log)
+                                      dirty: frameDirty, updates: updates, log: log)
         connection.delegate = bridge
         connection.clipboardDelegate = bridge
         self.connection = connection
@@ -213,6 +234,7 @@ final class VNCSession {
         heldButton = nil
         isButtonHeld = false
         pendingMove = false
+        forgetPopup()
     }
 
     // Called by ConnectionBridge on the main actor. Callbacks from a superseded connection are dropped.
@@ -234,6 +256,7 @@ final class VNCSession {
             bridge = nil
             gate.connectionEnded()
             invalidatePendingInput()
+            forgetPopup()
         }
     }
 
@@ -249,6 +272,7 @@ final class VNCSession {
         gate.geometryChanged()
         invalidatePendingInput()
         let firstFrame = surface == nil
+        forgetPopup()
         surface = box
         framebufferSize = box.size
         viewport.setContentSize(box.size)
@@ -276,9 +300,13 @@ final class VNCSession {
 
     /// One-handed zoom: from the whole screen in to where the Mac's controls are big enough to
     /// aim at, centred on the pointer; from any zoom, back out to the whole screen.
+    /// With a dialog on screen, in on the dialog instead.
     func toggleZoom() {
-        if viewport.isFit {
-            viewport.zoom(toScale: max(Viewport.readableScale, viewport.fitScale * 2), around: pointer)
+        if viewport.isFit, let popup {
+            viewport.zoom(toShow: popup.region)
+        } else if viewport.isFit {
+            let readable = Viewport.readableScale(contentWidth: framebufferSize?.width ?? 0)
+            viewport.zoom(toScale: max(readable, viewport.fitScale * 2), around: pointer)
         } else {
             viewport.zoomToFit()
         }
@@ -304,11 +332,8 @@ final class VNCSession {
         guard canSendInput else { noteBlockedInput(); return }
         buttonDown(button)
         buttonUp(button)
-        if button == .left, autoCompose, autoComposeArmed { checkForTextClick() }
     }
 
-    /// After a left click, give the Mac a moment to update the cursor shape; if it's the text
-    /// I-beam, the click was (very likely) into text → ask the shell for the compose box.
     /// The user closed the compose box: don't reopen it until the pointer has left text.
     func composeDismissed() { autoComposeArmed = false }
 
@@ -319,6 +344,8 @@ final class VNCSession {
         press(.return)
     }
 
+    /// After a left click, give the Mac a moment to update the cursor shape; if it's the text
+    /// I-beam, the click was (very likely) into text → ask the shell for the compose box.
     private func checkForTextClick() {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
@@ -347,6 +374,7 @@ final class VNCSession {
         connection?.mouseButtonDown(button, x: x, y: y)
         heldButton = button
         isButtonHeld = true
+        leftPress = button == .left ? (ProcessInfo.processInfo.systemUptime, pointer) : nil
         clickObserver?(pointer)
     }
 
@@ -360,6 +388,12 @@ final class VNCSession {
         isButtonHeld = false
         heldModifiers.reversed().forEach { connection?.keyUp($0) }
         heldModifiers = []
+        // A plain click (from any surface: canvas, deck, key bar), not a drag or a long press.
+        if button == .left, let press = leftPress, ProcessInfo.processInfo.systemUptime - press.t < 0.6,
+           press.at.distance(to: pointer) < 2, canSendInput, autoCompose, autoComposeArmed {
+            checkForTextClick()
+        }
+        leftPress = nil
     }
 
     func scroll(_ wheel: VNCMouseWheel, steps: UInt32) {
@@ -484,13 +518,19 @@ final class VNCSession {
     /// The part of the Mac's screen currently visible on the canvas, as an image (for Live Text).
     func visibleSnapshot() -> UIImage? {
         guard let box = surface else { return nil }
-        let surf = box.surface
         let vp = viewport, visible = vp.visibleRect
         let a = vp.clampToContent(vp.toContent(CGPoint(x: visible.minX, y: visible.minY)))
         let b = vp.clampToContent(vp.toContent(CGPoint(x: visible.maxX, y: visible.maxY)))
         var crop = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).integral
-        if crop.width <= 8 || crop.height <= 8 { crop = CGRect(x: 0, y: 0, width: surf.width, height: surf.height) }
+        if crop.width <= 8 || crop.height <= 8 { crop = CGRect(origin: .zero, size: box.size) }
+        return Self.image(of: box, in: crop).map { UIImage(cgImage: $0) }
+    }
 
+    /// Part of the framebuffer (pixels) copied into memory we own. Safe off the main actor.
+    nonisolated static func image(of box: SurfaceBox, in rect: CGRect) -> CGImage? {
+        let surf = box.surface
+        let crop = rect.integral.intersection(CGRect(x: 0, y: 0, width: surf.width, height: surf.height))
+        guard crop.width >= 1, crop.height >= 1 else { return nil }
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let info = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         surf.lock(options: .readOnly, seed: nil)
@@ -503,7 +543,112 @@ final class VNCSession {
                                    bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: info) else { return nil }
         copy.draw(wrapped, in: CGRect(x: -crop.minX, y: crop.maxY - CGFloat(surf.height),
                                       width: CGFloat(surf.width), height: CGFloat(surf.height)))
-        return copy.makeImage().map { UIImage(cgImage: $0) }
+        return copy.makeImage()
+    }
+
+    // MARK: Pop-ups
+
+    /// Watches for dialogs while the session screen is shown (its `.task` runs this).
+    func watchForPopups() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(250))
+            await lookForPopup(now: ProcessInfo.processInfo.systemUptime)
+        }
+    }
+
+    /// One look: reads where the screen settled after changing, and where the offered dialog's
+    /// buttons redrew. At most about once a second, on-device, never while the screen is
+    /// churning (a video never settles).
+    func lookForPopup(now: TimeInterval) async {
+        guard popupHelperEnabled, status == .connected, gate.hasFreshFrame, let box = surface else { return }
+        if let burst = updates.settledBurst(at: now) {
+            pendingScan = pendingScan.union(burst)
+            pendingRecent = pendingRecent.union(burst)
+        }
+        if let popup {
+            let around = popup.buttonsRect.insetBy(dx: -8, dy: -8)
+            if updates.changed(around, since: popupReadAt) { pendingScan = pendingScan.union(popup.region) }
+            // Read the dialog whole, or a part of it would look like it went away.
+            if pendingScan.intersects(popup.region) { pendingScan = pendingScan.union(popup.region) }
+        }
+        guard !pendingScan.isNull, now - lastScan >= 1 else { return }
+        let screen = CGRect(origin: .zero, size: box.size)
+        let big = pendingScan.width * pendingScan.height > 0.5 * screen.width * screen.height
+        let area = big ? screen : pendingScan.insetBy(dx: -64, dy: -64).intersection(screen).integral
+        // A whole-screen change (a switch of app or Space) is no hint where a dialog is.
+        let recent: CGRect? = big || pendingRecent.isNull ? nil : pendingRecent
+        pendingScan = .null
+        pendingRecent = .null
+        lastScan = now
+
+        let found = await Task.detached(priority: .utility) { () -> Popup? in
+            guard let image = Self.image(of: box, in: area) else { return nil }
+            return PopupReader.read(image, origin: area.origin, screen: box.size, recent: recent)
+        }.value
+        guard surface?.surface === box.surface, status == .connected else { return }
+        // It changed while it was read: read it again.
+        if let found, updates.changed(found.buttonsRect.insetBy(dx: -8, dy: -8), since: now) {
+            pendingScan = pendingScan.union(found.region)
+            return
+        }
+        popupChecking = false
+        if let found {
+            if let dismissed = dismissedPopup, found.isSame(as: dismissed) { return }
+            dismissedPopup = nil
+            if popup.map({ !$0.isSame(as: found) || $0.asksForPassword != found.asksForPassword }) ?? true { popup = found }
+            popupReadAt = now
+        } else {
+            if let current = popup, area.contains(current.buttonsRect) { popup = nil }
+            if let dismissed = dismissedPopup, area.contains(dismissed.buttonsRect) { dismissedPopup = nil }
+        }
+    }
+
+    /// Clicks one of the offered dialog's buttons on the Mac, if it hasn't redrawn since it was
+    /// read (else it's read again first). Only while controlling: it's a click like any other.
+    @discardableResult
+    func answer(_ button: PopupButton) -> Bool {
+        guard let popup, popup.buttons.contains(button) else { return false }
+        guard canSendInput else { noteBlockedInput(); return false }
+        if updates.changed(button.rect.insetBy(dx: -8, dy: -8), since: popupReadAt) {
+            popupChecking = true
+            pendingScan = pendingScan.union(popup.region)
+            lastScan = -.infinity
+            return false
+        }
+        movePointer(to: button.center)
+        click(.left)
+        self.popup = nil
+        // Look again in a moment: a dialog that ignored the click (some system approvals ignore
+        // remote clicks) is offered again rather than silently left behind.
+        pendingScan = pendingScan.union(popup.region)
+        lastScan = ProcessInfo.processInfo.systemUptime
+        viewport.follow(pointer)
+        display?.viewportDidChange()
+        return true
+    }
+
+    /// Hides the offered dialog until a different one appears.
+    func dismissPopup() {
+        dismissedPopup = popup
+        popup = nil
+    }
+
+    /// Zooms in on the offered dialog.
+    func showPopup() {
+        guard let popup else { return }
+        viewport.zoom(toShow: popup.region)
+        display?.viewportDidChange()
+    }
+
+    /// The dialog wants a password: the screen opens hidden typing (iOS Passwords can fill it).
+    func requestPasswordEntry() { passwordRequests += 1 }
+
+    private func forgetPopup() {
+        popup = nil
+        popupChecking = false
+        dismissedPopup = nil
+        pendingScan = .null
+        pendingRecent = .null
     }
 
     // MARK: View commands

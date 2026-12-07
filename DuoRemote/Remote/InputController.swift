@@ -63,7 +63,7 @@ final class InputController {
             if direct { g = min(g, 1) }
             g /= max(vp.scale, 0.0001)
             trail.append(session.pointer)
-            if trail.count > 64 { trail.removeFirst(trail.count - 64) }
+            if trail.count > 128 { trail.removeFirst(trail.count - 128) }
             session.movePointer(to: CGPoint(x: session.pointer.x + d.dx * g, y: session.pointer.y + d.dy * g))
             session.viewport.follow(session.pointer)
             session.aim.moved(speed: speed, at: now)

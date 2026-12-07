@@ -21,13 +21,14 @@ nonisolated final class DirtyFlag: @unchecked Sendable {
 
 /// RoyalVNCKit's delegate. Called on background threads (and synchronously on the caller's
 /// thread for `.connecting` / user disconnects), so it is nonisolated and hops to the main actor
-/// in FIFO order. Framebuffer rect updates do NOT hop: they only set the dirty flag.
+/// in FIFO order. Framebuffer rect updates do NOT hop: they only set the dirty flag and note the rect.
 nonisolated final class ConnectionBridge: NSObject, VNCConnectionDelegate, VNCConnectionClipboardDelegate, @unchecked Sendable {
     struct Credentials: Sendable { let username: String; let password: String }
 
     private let credentials: Credentials?
     private let allowOtherAuth: Bool
     private let dirty: DirtyFlag
+    private let updates: UpdateTracker?
     private let log: (@Sendable (String) -> Void)?
     /// Set when the Mac asked for a kind of sign-in we won't answer.
     private let refusedAuth = OSAllocatedUnfairLock(initialState: false)
@@ -39,11 +40,12 @@ nonisolated final class ConnectionBridge: NSObject, VNCConnectionDelegate, VNCCo
     nonisolated(unsafe) weak var session: VNCSession?
 
     init(session: VNCSession, credentials: Credentials?, allowOtherAuth: Bool = false, dirty: DirtyFlag,
-         log: (@Sendable (String) -> Void)? = nil) {
+         updates: UpdateTracker? = nil, log: (@Sendable (String) -> Void)? = nil) {
         self.session = session
         self.credentials = credentials
         self.allowOtherAuth = allowOtherAuth
         self.dirty = dirty
+        self.updates = updates
         self.log = log
     }
 
@@ -101,6 +103,9 @@ nonisolated final class ConnectionBridge: NSObject, VNCConnectionDelegate, VNCCo
     func connection(_ connection: VNCConnection, didUpdateFramebuffer framebuffer: VNCFramebuffer,
                     x: UInt16, y: UInt16, width: UInt16, height: UInt16) {
         dirty.set()
+        // Where the screen changed, so a dialog that just drew can be found (see PopupScout).
+        updates?.record(CGRect(x: Int(x), y: Int(y), width: Int(width), height: Int(height)),
+                        at: ProcessInfo.processInfo.systemUptime)
         let first = reportedFrame.withLock { reported in
             defer { reported = true }
             return !reported
@@ -125,6 +130,7 @@ nonisolated final class ConnectionBridge: NSObject, VNCConnectionDelegate, VNCCo
         log?("framebuffer \(Int(size.width))×\(Int(size.height))")
         guard let surface = framebuffer.ioSurface else { return }
         let box = SurfaceBox(surface: surface, size: size)
+        updates?.reset(size: size)
         dirty.set()
         reportedFrame.withLock { $0 = false }
         onMain { session, bridge in session.bridge(bridge, didSetFramebuffer: box) }

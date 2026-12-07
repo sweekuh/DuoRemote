@@ -508,7 +508,7 @@ private struct OnboardingCard: View {
             .buttonStyle(.glass)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
-            Button("Gestures, security and more", systemImage: "questionmark.circle", action: onHelp)
+            Button("Answering pop-ups, gestures and security", systemImage: "questionmark.circle", action: onHelp)
                 .font(.subheadline)
                 .frame(maxWidth: .infinity)
         }

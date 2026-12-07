@@ -15,6 +15,8 @@ struct SessionScreen: View {
     @State private var composeSecure = false
     /// The box closed itself after a hidden password went in with Return.
     @State private var closedAfterPassword = false
+    /// A hidden password just went in: offer to type it again for a few seconds.
+    @State private var passwordSentID: UUID?
     @State private var barHeight: CGFloat = 0
     @State private var safeInsets = EdgeInsets()
     @State private var composeShown = false
@@ -128,6 +130,15 @@ struct SessionScreen: View {
                 // Laptop pose: the text box floats on the keyboard's top edge, or above the key
                 // strip in keyboard mode (keyboard avoidance is off in laptop pose, so it's placed
                 // by hand).
+                if let f = laptopFold, passwordSentID != nil, !composeShown {
+                    let stripTop = deckMode == .keyboard ? f.minY - max((Self.stripHeight - f.height) / 2, 0) : .infinity
+                    let top = min(keyboardTop ?? fullSize.height, stripTop)
+                    PasswordSentChip(retry: typePasswordAgain)
+                        .padding(.bottom, max(fullSize.height - top, 0) + 6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                }
                 if let f = laptopFold, composeShown {
                     let stripTop = deckMode == .keyboard ? f.minY - max((Self.stripHeight - f.height) / 2, 0) : .infinity
                     let top = min(keyboardTop ?? fullSize.height, stripTop)
@@ -156,6 +167,19 @@ struct SessionScreen: View {
                     composeText = ""
                 }
             }
+            .onChange(of: session.passwordRequests) { _, _ in
+                // The pop-up card's Password: hidden typing, which iOS Passwords can fill.
+                composeSecure = true
+                withAnimation(.snappy) { barCollapsed = false; composeShown = true }
+            }
+            .task { await session.watchForPopups() }
+            .task(id: passwordSentID) {
+                guard passwordSentID != nil else { return }
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled else { return }
+                withAnimation(.snappy) { passwordSentID = nil }
+            }
+            .onChange(of: composeShown) { _, shown in if shown { passwordSentID = nil } }
             .onChange(of: session.composeRequests) { _, _ in
                 // Opened by a click into a field on the Mac, which on a pop-up is usually a
                 // password: start hidden, so nothing shows or is learned.
@@ -180,6 +204,13 @@ struct SessionScreen: View {
     private func passwordSent() {
         closedAfterPassword = true
         withAnimation(.snappy) { composeShown = false }
+        passwordSentID = UUID()
+    }
+
+    private func typePasswordAgain() {
+        passwordSentID = nil
+        composeSecure = true
+        withAnimation(.snappy) { barCollapsed = false; composeShown = true }
     }
 
     private var pasteConfirmShown: Binding<Bool> {
@@ -254,6 +285,10 @@ struct SessionScreen: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !barCollapsed {
                     VStack(spacing: 6) {
+                        if passwordSentID != nil, !composeShown {
+                            PasswordSentChip(retry: typePasswordAgain)
+                                .transition(.opacity)
+                        }
                         if composeShown {
                             ComposeBox(session: session, isShown: $composeShown, text: $composeText, secure: $composeSecure,
                                onPasswordSent: passwordSent)
@@ -261,7 +296,9 @@ struct SessionScreen: View {
                         }
                         SessionBar(session: session, coordinator: coordinator, split: barSplit,
                                    keyboardShown: keyboardToggle, composeShown: $composeShown) {
-                            withAnimation(.snappy) { barCollapsed = true }
+                            // The text box goes with the keys: left open out of sight, it would
+                            // keep the hardware keyboard from reaching the Mac.
+                            withAnimation(.snappy) { barCollapsed = true; composeShown = false }
                         }
                     }
                     .fixedSize(horizontal: false, vertical: true)
@@ -371,7 +408,7 @@ private struct ZoomButton: View {
     let session: VNCSession
 
     var body: some View {
-        Button(session.zoomedIn ? "Zoom out to the whole screen" : "Zoom in on the pointer",
+        Button(session.zoomedIn ? "Zoom out to the whole screen" : session.popup != nil ? "Zoom in on the pop-up" : "Zoom in on the pointer",
                systemImage: session.zoomedIn ? "minus.magnifyingglass" : "plus.magnifyingglass") {
             withAnimation(.snappy) { session.toggleZoom() }
         }
@@ -461,6 +498,101 @@ private struct ControlEdge: View {
     }
 }
 
+/// After a hidden password went in with Return: if the Mac didn't take it, one tap types it again.
+private struct PasswordSentChip: View {
+    let retry: () -> Void
+
+    var body: some View {
+        Button(action: retry) {
+            Label("Password sent · Not accepted? Type again", systemImage: "key.fill")
+                .font(.footnote.weight(.semibold))
+                .padding(.horizontal, 14)
+                .frame(minHeight: 36)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .accessibilityLabel("Password sent. Type it again")
+    }
+}
+
+/// A Mac dialog's buttons as big buttons, in the Mac's order, the default one filled as on the
+/// Mac. Tapping one clicks it on the Mac (while controlling, and only if it hasn't redrawn since
+/// it was read). Nothing is clicked unless the user taps.
+private struct PopupCard: View {
+    let session: VNCSession
+    let popup: Popup
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 4) {
+                Label(session.popupChecking ? "Checking the Mac's screen…" : "Pop-up on the Mac", systemImage: "macwindow")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button("Show the pop-up", systemImage: "plus.magnifyingglass") {
+                    withAnimation(.snappy) { session.showPopup() }
+                }
+                .frame(width: 44, height: 36)
+                Button("Hide these buttons", systemImage: "xmark") {
+                    withAnimation(.snappy) { session.dismissPopup() }
+                }
+                .frame(width: 44, height: 36)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .font(.footnote.weight(.semibold))
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { chips }
+                VStack(alignment: .leading, spacing: 8) { chips }
+            }
+            .controlSize(.large)
+            .disabled(session.popupChecking)
+
+            if !session.canSendInput {
+                Text("Observing · tap Control, then a button")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.leading, 12)
+        .padding([.trailing, .vertical], 8)
+        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Pop-up on the Mac")
+        .sensoryFeedback(.impact(weight: .light), trigger: popup.buttons.map(\.label))
+        .onAppear { announce() }
+        .onChange(of: popup.buttons.map(\.label)) { _, _ in announce() }
+    }
+
+    @ViewBuilder private var chips: some View {
+        if popup.asksForPassword {
+            Button("Password", systemImage: "key.fill") { session.requestPasswordEntry() }
+                .buttonStyle(.glass)
+                .accessibilityHint("Opens hidden typing for the Mac's password")
+        }
+        ForEach(Array(popup.buttons.enumerated()), id: \.offset) { _, b in
+            if b.isDefault {
+                Button(b.label) { session.answer(b) }
+                    .buttonStyle(.glassProminent)
+                    .accessibilityHint("Default button. Clicks it on the Mac")
+            } else {
+                Button(b.label) { session.answer(b) }
+                    .buttonStyle(.glass)
+                    .accessibilityHint("Clicks it on the Mac")
+            }
+        }
+    }
+
+    private func announce() {
+        let names = popup.buttons.map(\.label).formatted(.list(type: .or))
+        AccessibilityNotification.Announcement("Pop-up on the Mac: \(names)").post()
+    }
+}
+
 /// Shown when a tap, drag or typed text was kept from the Mac because the session is observing.
 private struct BlockedInputNotice: View {
     let session: VNCSession
@@ -534,7 +666,13 @@ private struct FloatingChrome: View {
                             BlockedInputNotice(session: session)
                                 .transition(.move(edge: .top).combined(with: .opacity))
                         }
+                        if let popup = session.popup {
+                            PopupCard(session: session, popup: popup)
+                                .frame(maxWidth: min(360, max(region.width - 24, 0)), alignment: .leading)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
                     }
+                    .animation(.snappy, value: session.popup)
                     // This corner is where a Mac window's close and minimise buttons often are:
                     // step aside while the pointer is under it, and let touches through.
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.chromeFrame = $0 }

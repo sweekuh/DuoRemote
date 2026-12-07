@@ -46,6 +46,8 @@ final class SessionCoordinator {
         var password: String
         /// An address outside Tailscale the user chose to send these to.
         var approvedAddress: String?
+        /// Read from the Keychain rather than typed for this connection.
+        var saved = false
     }
 
     // Everything below is bookkeeping, not UI state.
@@ -57,6 +59,9 @@ final class SessionCoordinator {
     @ObservationIgnored private var phase: ScenePhase = .active
     @ObservationIgnored private var resumeHost: Host?
     @ObservationIgnored private var observationGeneration = 0
+    /// Macs that refused their saved password: it isn't sent again (each refusal makes the Mac
+    /// wait longer) until a password typed in the sign-in sheet gets in.
+    @ObservationIgnored private var refusedSaved: Set<UUID> = []
 
     init(store: HostStore) {
         self.store = store
@@ -146,16 +151,21 @@ final class SessionCoordinator {
                 }
             }
             var resolved = given
-            if resolved == nil, !host.username.isEmpty {
+            let savedWasRefused = refusedSaved.contains(host.id)
+            if resolved == nil, !host.username.isEmpty, !savedWasRefused {
                 let saved = try? await store.keychain.password(forHostID: host.id)
                 if let password = saved ?? nil, !password.isEmpty {
-                    resolved = Credentials(username: host.username, password: password)
+                    resolved = Credentials(username: host.username, password: password, saved: true)
                 }
             }
             guard !Task.isCancelled else { return }
             let outside: String? = if case .outside(let address) = route { address } else { nil }
             guard let resolved else {
-                prompt(host, outsideAddress: outside)
+                if savedWasRefused, given == nil {
+                    prompt(host, outsideAddress: outside, refusedUsername: host.username, refused: true)
+                } else {
+                    prompt(host, outsideAddress: outside)
+                }
                 return
             }
             if CredentialPolicy.maySend(over: route, allowOutsideTailscale: host.allowOutsideTailscale,
@@ -239,6 +249,7 @@ final class SessionCoordinator {
         guard resumeHost == nil else { return }
         switch status {
         case .connected:
+            if let id = activeHost?.id { refusedSaved.remove(id) }
             if let id = activeHost?.id, var saved = store.host(withID: id) {
                 saved.lastConnected = Date()
                 store.update(saved)
@@ -254,6 +265,7 @@ final class SessionCoordinator {
             // password can go there without asking again.
             let approved = credentials?.approvedAddress
             refusedApprovedAddress = approved
+            if credentials?.saved == true, let id = activeHost?.id { refusedSaved.insert(id) }
             credentials = nil
             if let host = activeHost { prompt(host, outsideAddress: approved, refusedUsername: tried, refused: true) }
         case .disconnected(let failure) where RetryPolicy.shouldRetry(failure):

@@ -7,6 +7,7 @@ struct SettingsView: View {
     @AppStorage("scrollSpeed") private var scrollSpeed = VNCSession.defaultScrollSpeed
     @AppStorage("invertScroll") private var invertScroll = false
     @AppStorage("autoCompose") private var autoCompose = true
+    @AppStorage("popupHelper") private var popupHelper = true
     @AppStorage("effectsEnabled") private var effectsEnabled = true
     @AppStorage("skyTheme") private var skyTheme = true
 
@@ -49,6 +50,10 @@ struct SettingsView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Toggle("Open the text box when you click into text", isOn: $autoCompose)
+                    Toggle(isOn: $popupHelper) {
+                        Text("Buttons for pop-ups")
+                        Text("When a dialog appears on the Mac, its buttons show as big buttons here. The screen is read on this \(AppInfo.device) only.")
+                    }
                 } header: {
                     Text("Controls")
                 } footer: {

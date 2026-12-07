@@ -30,7 +30,7 @@ struct ComposeBox: View {
             Group {
                 if secure {
                     HiddenField(text: $text, focused: $hiddenFocused,
-                                placeholder: session.canSendInput ? "Password (hidden)" : "Observing · tap Control to send") {
+                                placeholder: session.canSendInput ? "Typing hidden · Show to see it" : "Observing · tap Control to send") {
                         send(pressReturn: true)
                     }
                     .privacySensitive()
@@ -98,7 +98,8 @@ struct ComposeBox: View {
     }
 
     private func send(pressReturn: Bool) {
-        let out = ComposeInput.straightened(text)
+        // A password goes exactly as typed or filled; anything else as a Mac keyboard types it.
+        let out = secure ? text : ComposeInput.straightened(text)
         // Any line break (\n, \r or both) makes it several lines; breaks at the ends are dropped.
         let lines = KeyMapping.pasteLines(out)
         if lines.count > 1 {
@@ -154,6 +155,7 @@ private struct HiddenField: UIViewRepresentable {
         field.smartDashesType = .no
         field.smartInsertDeleteType = .no
         field.returnKeyType = .send
+        field.enablesReturnKeyAutomatically = true
         field.font = .preferredFont(forTextStyle: .body)
         field.adjustsFontForContentSizeCategory = true
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -197,6 +199,8 @@ private struct HiddenField: UIViewRepresentable {
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
             parent.onReturn()
+            // Sent: clear what's shown now, not on the next update.
+            if parent.text.isEmpty { field.text = "" }
             return false
         }
 

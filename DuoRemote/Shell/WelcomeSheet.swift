@@ -3,14 +3,17 @@ import SwiftUI
 /// Help: what the app is, setup, answering pop-ups, gestures and the plain-words disclaimers.
 /// Opened from the hosts screen.
 struct WelcomeSheet: View {
+    enum Section: Hashable { case top, popUps }
+    var startAt: Section = .top
     let onDone: () -> Void
 
     var body: some View {
+        ScrollViewReader { reader in
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 setupCard
-                popUpsCard
+                popUpsCard.id(Section.popUps)
                 gesturesCard
                 securityCard
                 Text("Independent project, not affiliated with, sponsored or endorsed by Apple Inc. or Tailscale Inc. Apple, iPhone, iPad, Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other countries and regions. Tailscale is a trademark of Tailscale Inc. Based on DuoRemote (MIT licence). Provided as-is, with no warranty. Use at your own risk, and only with computers you own or are authorised to access.")
@@ -24,10 +27,12 @@ struct WelcomeSheet: View {
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity)
         }
+        .onAppear { if startAt != .top { reader.scrollTo(startAt, anchor: .top) } }
+        }
         .background { WelcomeBackground() }
         .safeAreaBar(edge: .bottom) {
             Button(action: onDone) {
-                Text("Get started")
+                Text("Done")
                     .font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 28)
             }
@@ -89,8 +94,10 @@ struct WelcomeSheet: View {
     private var popUpsCard: some View {
         WelcomeCard(title: "Answering pop-ups", symbol: "macwindow") {
             VStack(alignment: .leading, spacing: 12) {
+                point("**Buttons for pop-ups:** when a dialog appears, its buttons show as big buttons under the Control switch, in the Mac's order. Tap one to click it on the Mac (while controlling). The screen is read on this \(AppInfo.device) only; turn it off in Settings.")
                 point("**Return** presses the highlighted (blue) button. **esc** presses Cancel.")
-                point("**Password prompts:** click the password field. The text box opens with your typing hidden; type the Mac's password and press Return.")
+                point("**Password prompts:** tap **Password** on the pop-up's buttons, or click the password field. Typing is hidden, and iOS Passwords can fill it from the key above the keyboard. Press Return to send it.")
+                point("**Tab between buttons:** on the Mac, turn on Keyboard navigation (System Settings → Keyboard). Then **tab** moves between a dialog's buttons and **space** presses the outlined one.")
                 point("**Touch ID prompts:** click **Use Password…** first.")
                 point("**Keychain prompts:** Allow lets that app in this once. Always Allow stops it asking again.")
                 point("**Some approvals may ignore remote clicks,** such as allowing a system extension in Privacy & Security. Those need someone at the Mac.")

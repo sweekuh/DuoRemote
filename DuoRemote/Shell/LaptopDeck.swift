@@ -341,6 +341,7 @@ private struct DeckModifierKey: View {
             session.modifiers.keyTapped(modifier)
         }
         .accessibilityLabel(modifier.name)
+        .accessibilityValue(state == .locked ? "Locked" : state == .latched ? "On" : "Off")
         .overlay(alignment: .bottom) {
             if state == .locked {
                 Capsule().fill(.white).frame(width: 16, height: 3).padding(.bottom, 5).allowsHitTesting(false)

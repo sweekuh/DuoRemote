@@ -54,6 +54,55 @@ enum DemoFramebuffer {
             c.setFill()
             UIBezierPath(roundedRect: CGRect(x: 360 + CGFloat(i) * 230, y: 700, width: 200, height: 200), cornerRadius: 20).fill()
         }
+        drawDialog(in: CGRect(x: 1700, y: 500, width: 640, height: 560))
         return SurfaceBox(surface: surface, size: CGSize(width: width, height: height))
+    }
+
+    /// Where the demo dialog's buttons are, for tests.
+    static let dialogButtons = (dontAllow: CGRect(x: 1736, y: 960, width: 274, height: 64),
+                                allow: CGRect(x: 2030, y: 960, width: 274, height: 64))
+
+    /// A privacy prompt like macOS's, for the pop-up helper to find.
+    private static func drawDialog(in r: CGRect) {
+        UIColor.black.withAlphaComponent(0.25).setFill()
+        UIBezierPath(roundedRect: r.offsetBy(dx: 0, dy: 12), cornerRadius: 36).fill()
+        UIColor(white: 0.96, alpha: 1).setFill()
+        UIBezierPath(roundedRect: r, cornerRadius: 36).fill()
+
+        let icon = CGRect(x: r.midX - 56, y: r.minY + 40, width: 112, height: 112)
+        let iconFill = CGGradient(colorsSpace: nil, colors: [UIColor.systemPink.cgColor, UIColor.systemOrange.cgColor] as CFArray, locations: nil)!
+        if let ctx = UIGraphicsGetCurrentContext() {
+            ctx.saveGState()
+            UIBezierPath(roundedRect: icon, cornerRadius: 26).addClip()
+            ctx.drawLinearGradient(iconFill, start: CGPoint(x: icon.minX, y: icon.minY), end: CGPoint(x: icon.maxX, y: icon.maxY), options: [])
+            ctx.restoreGState()
+        }
+
+        let centred = NSMutableParagraphStyle()
+        centred.alignment = .center
+        let title: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 30, weight: .bold),
+                                                    .foregroundColor: UIColor.black, .paragraphStyle: centred]
+        let body: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 24),
+                                                   .foregroundColor: UIColor(white: 0.25, alpha: 1), .paragraphStyle: centred]
+        ("\u{201C}Photo Tidy\u{201D} would like to access files in your Documents folder." as NSString)
+            .draw(in: CGRect(x: r.minX + 40, y: r.minY + 176, width: r.width - 80, height: 90), withAttributes: title)
+        ("Keeping app data separate makes it easier to manage your privacy and security." as NSString)
+            .draw(in: CGRect(x: r.minX + 40, y: r.minY + 286, width: r.width - 80, height: 90), withAttributes: body)
+
+        let label: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 26, weight: .medium),
+                                                    .foregroundColor: UIColor.black, .paragraphStyle: centred]
+        let buttons: [(String, CGRect, UIColor, UIColor)] = [
+            ("Don\u{2019}t Allow", dialogButtons.dontAllow, UIColor(white: 0.86, alpha: 1), .black),
+            ("Allow", dialogButtons.allow, UIColor(red: 0.04, green: 0.45, blue: 0.95, alpha: 1), .white),
+        ]
+        for (text, frame, fill, ink) in buttons {
+            fill.setFill()
+            UIBezierPath(roundedRect: frame, cornerRadius: frame.height / 2).fill()
+            var attrs = label
+            attrs[.foregroundColor] = ink
+            let size = (text as NSString).size(withAttributes: attrs)
+            (text as NSString).draw(in: CGRect(x: frame.minX, y: frame.midY - size.height / 2, width: frame.width, height: size.height),
+                                    withAttributes: attrs)
+        }
     }
 }

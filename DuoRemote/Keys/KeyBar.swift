@@ -98,7 +98,7 @@ struct KeyBarModifierKeys: View {
     }
 }
 
-/// Esc, Tab, Delete, Return, ← ↑ ↓ →. Delete and the arrows repeat while held. Return is kept
+/// Esc, Tab, Space, Delete, Return, ← ↑ ↓ →. Delete and the arrows repeat while held. Return is kept
 /// apart from esc: on a Mac dialog one is the default button, the other Cancel.
 struct KeyBarNavigationKeys: View {
     let session: VNCSession
@@ -107,6 +107,8 @@ struct KeyBarNavigationKeys: View {
         HStack(spacing: 8) {
             RepeatingKey(session: session, key: .escape, repeats: false, name: "Escape") { Text("esc").font(.callout.weight(.medium)) }
             RepeatingKey(session: session, key: .tab, repeats: false, name: "Tab") { Image(systemName: "arrow.right.to.line") }
+            // With Keyboard navigation on, Space presses a dialog's outlined button.
+            RepeatingKey(session: session, key: .space, repeats: false, name: "Space") { Image(systemName: "space") }
             RepeatingKey(session: session, key: .delete, repeats: true, name: "Delete") { Image(systemName: "delete.left") }
             RepeatingKey(session: session, key: .return, repeats: false, name: "Return") { Image(systemName: "return") }
             RepeatingKey(session: session, key: .leftArrow, repeats: true, name: "Left", accent: .arrow) { Image(systemName: "arrow.left") }

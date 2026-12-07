@@ -38,6 +38,7 @@
 		689C7CB1BF07769289B6ED6E /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A93A85EC4BC7C21C73429941 /* RootView.swift */; };
 		69E29E2F84D2BF81323D9387 /* TrackpadSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57EBD5898F0BCB0CD734C8D5 /* TrackpadSurface.swift */; };
 		5D2B8F3CAE406B7C8D9E0F1A /* Loupe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1A7E2B9D3F5A6B7C8D9E0F /* Loupe.swift */; };
+		8B4DAF203C5E7B9D1F2A4B6C /* PopupScout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A3C9E1F2B4D6A8C0E1F3A5B /* PopupScout.swift */; };
 		706F133560C0BCD56EB293DF /* PointerInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16B9034ED56C3309C6BB3889 /* PointerInput.swift */; };
 		737DF6E409374B15301A30FE /* PasteBeam.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AE332FC99693282F9A5F246 /* PasteBeam.swift */; };
 		7A64C7B5901BEA829559C714 /* DemoFramebuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3569F81F05DC95729E0271A4 /* DemoFramebuffer.swift */; };
@@ -107,6 +108,7 @@
 		48CCB6E3896D50119720786E /* CredentialPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialPolicy.swift; sourceTree = "<group>"; };
 		57EBD5898F0BCB0CD734C8D5 /* TrackpadSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackpadSurface.swift; sourceTree = "<group>"; };
 		4C1A7E2B9D3F5A6B7C8D9E0F /* Loupe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Loupe.swift; sourceTree = "<group>"; };
+		7A3C9E1F2B4D6A8C0E1F3A5B /* PopupScout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PopupScout.swift; sourceTree = "<group>"; };
 		5C64746043C8CE73C9BEA7C9 /* SkyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkyTests.swift; sourceTree = "<group>"; };
 		65087A897538DB829F566D0C /* Acknowledgements.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = Acknowledgements.txt; sourceTree = "<group>"; };
 		6B553E4C5E0B31EE90EE1AD1 /* HIDKeyMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HIDKeyMap.swift; sourceTree = "<group>"; };
@@ -237,6 +239,7 @@
 				8A41BF0F2E155A0E430FDB8A /* TouchInterpreter.swift */,
 				57EBD5898F0BCB0CD734C8D5 /* TrackpadSurface.swift */,
 				4C1A7E2B9D3F5A6B7C8D9E0F /* Loupe.swift */,
+				7A3C9E1F2B4D6A8C0E1F3A5B /* PopupScout.swift */,
 				E74BAC53DF4F213A1D1F3ABA /* Viewport.swift */,
 			);
 			path = Remote;
@@ -484,6 +487,7 @@
 				28CF49B386FD2A3E3E8E5A5E /* TouchInterpreter.swift in Sources */,
 				69E29E2F84D2BF81323D9387 /* TrackpadSurface.swift in Sources */,
 				5D2B8F3CAE406B7C8D9E0F1A /* Loupe.swift in Sources */,
+				8B4DAF203C5E7B9D1F2A4B6C /* PopupScout.swift in Sources */,
 				1D70D77E274CD332D859033C /* VNCSession.swift in Sources */,
 				160F9595B419BAD5F13F68BB /* VNCSmokeTest.swift in Sources */,
 				959802152698F6CE771B24FE /* Viewport.swift in Sources */,

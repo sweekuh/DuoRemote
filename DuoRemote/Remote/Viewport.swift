@@ -105,8 +105,21 @@ struct Viewport: Equatable {
         applyFit()
     }
 
-    /// Where a Mac's controls are big enough to aim at with a thumb (points per Mac pixel).
-    static let readableScale: CGFloat = 0.4
+    /// Where a Mac's controls are big enough to aim at with a thumb (points per Mac pixel). A
+    /// Retina Mac draws them at two pixels a point, so half the scale gives them the same size.
+    static func readableScale(contentWidth: CGFloat) -> CGFloat {
+        contentWidth >= 2880 ? 0.45 : 0.9
+    }
+
+    /// Zooms so `rect` (content pixels) fills the visible rect with a margin, no closer than
+    /// actual pixels. Used to show a Mac dialog.
+    mutating func zoom(toShow rect: CGRect) {
+        guard hasContent, rect.width > 0, rect.height > 0 else { return }
+        let v = visibleRect
+        let s = min(v.width / rect.width, v.height / rect.height) * 0.92
+        setScale(min(s, max(actualPixelsScale, fitScale)), keeping: CGPoint(x: rect.midX, y: rect.midY))
+        isFit = abs(scale - fitScale) < 0.0001
+    }
 
     /// Zooms to `s`, centred on `contentPoint`.
     mutating func zoom(toScale s: CGFloat, around contentPoint: CGPoint) {

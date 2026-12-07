@@ -123,7 +123,10 @@ struct TouchInterpreter {
 
         case let .grabbed(id, at, t0):
             if n == 1, let p = touches[id] {
-                if p.distance(to: at) > thresholds.pressSlop {
+                // While it could still be a slow click, a finger flattening on the glass rolls a
+                // few points: only a clear move drags. Once it has rested, the lightest move does.
+                let dragAfter = t - t0 < thresholds.restDuration ? thresholds.slop : thresholds.pressSlop
+                if p.distance(to: at) > dragAfter {
                     // Press where the pointer is, then drag from there.
                     velocity.reset(p, t)
                     out.append(.buttonDown(at: nil))
