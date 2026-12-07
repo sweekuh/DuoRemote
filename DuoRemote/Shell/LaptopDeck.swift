@@ -109,7 +109,7 @@ struct LaptopDeck: View {
                     .frame(height: 40)
                 DeckKey(label: Image(systemName: "delete.left"), repeats: true, accent: .nav) { session.press(.delete) }
                     .frame(height: 40)
-                DeckKey(label: Image(systemName: "return"), accent: .nav) { session.press(.return) }
+                DeckKey(label: Image(systemName: "return"), accent: .nav) { session.pressReturnKey() }
                     .frame(height: 40)
                 Spacer(minLength: 0)
                 ArrowCluster(session: session)
@@ -132,7 +132,7 @@ struct LaptopKeyStrip: View {
             DeckKey(label: Text("esc").font(.callout.weight(.medium)), accent: .nav) { session.press(.escape) }.stripKey()
             DeckKey(label: Image(systemName: "arrow.right.to.line"), accent: .nav) { session.press(.tab) }.stripKey()
             DeckKey(label: Image(systemName: "delete.left"), repeats: true, accent: .nav) { session.press(.delete) }.stripKey()
-            DeckKey(label: Image(systemName: "return"), accent: .nav) { session.press(.return) }.stripKey()
+            DeckKey(label: Image(systemName: "return"), accent: .nav) { session.pressReturnKey() }.stripKey()
             ForEach([("arrow.left", VNCKeyCode.leftArrow), ("arrow.up", .upArrow),
                      ("arrow.down", .downArrow), ("arrow.right", .rightArrow)], id: \.0) { icon, key in
                 DeckKey(label: Image(systemName: icon), repeats: true, accent: .arrow) { session.press(key) }.stripKey()
@@ -323,6 +323,8 @@ private struct DeckKey<Label: View>: View {
             }
             .onDisappear { repeater.end() }
             .sensoryFeedback(.impact(weight: .light), trigger: pressed) { _, new in new }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
     }
 }
 
@@ -335,6 +337,7 @@ private struct DeckModifierKey: View {
         let state = session.modifiers.mode(of: modifier)
         DeckKey(label: Text(modifier.glyph).font(.title2), tint: state == .off ? nil : SkyTheme.shared.keyAccent.opacity(0.35),
                 accent: .key, glow: state) {
+            guard session.canSendInput else { session.noteBlockedInput(); return }
             session.modifiers.keyTapped(modifier)
         }
         .accessibilityLabel(modifier.name)
@@ -373,6 +376,11 @@ private struct DeckClickZone: View {
             .onDisappear { if down { session.buttonUp(button) } }
             .sensoryFeedback(.impact(weight: .medium), trigger: down)
             .accessibilityLabel(title)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {
+                session.buttonDown(button)
+                session.buttonUp(button)
+            }
     }
 }
 

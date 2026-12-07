@@ -39,7 +39,8 @@ extension VNCSession {
         let fromCompose = pasteFromCompose
         pendingPaste = nil
         sendPaste(text)
-        if fromCompose { composePastes += 1 }
+        // Only once it went: if the connection dropped meanwhile, the box keeps its lines.
+        if fromCompose, canSendInput { composePastes += 1 }
     }
 
     /// Lines from the text box: confirmed like any multi-line paste, never with Return.

@@ -11,7 +11,12 @@ struct ComposeBox: View {
     /// Owned by the session screen, so a fold that swaps layouts mid-password keeps both.
     @Binding var text: String
     @Binding var secure: Bool
+    /// A hidden password went in with Return: the screen closes the box (the dialog is answered)
+    /// and keeps hidden entry and the automatic opening ready for a retry.
+    var onPasswordSent: () -> Void = {}
     @FocusState private var focused: Bool
+    @State private var hiddenFocused = false
+    @State private var token = UUID()
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 6) {
@@ -24,14 +29,11 @@ struct ComposeBox: View {
 
             Group {
                 if secure {
-                    // No autocorrect, prediction, smart punctuation or Passwords autofill: nothing
-                    // typed here is learned or suggested later.
-                    SecureField(session.canSendInput ? "Password (hidden)" : "Observing · tap Control to send", text: $text)
-                        .textContentType(nil)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .privacySensitive()
-                        .onSubmit { send(pressReturn: true) }
+                    HiddenField(text: $text, focused: $hiddenFocused,
+                                placeholder: session.canSendInput ? "Password (hidden)" : "Observing · tap Control to send") {
+                        send(pressReturn: true)
+                    }
+                    .privacySensitive()
                 } else {
                     TextField(session.canSendInput ? "Type or dictate…" : "Observing · tap Control to send",
                               text: $text, axis: .vertical)
@@ -54,9 +56,9 @@ struct ComposeBox: View {
 
             Button {
                 secure.toggle()
-                DispatchQueue.main.async { focused = true }   // the field was replaced
+                DispatchQueue.main.async { focus() }   // the field was replaced
             } label: {
-                Label(secure ? "Hidden" : "Hide", systemImage: secure ? "lock.fill" : "lock.open")
+                Label(secure ? "Show" : "Hide", systemImage: secure ? "eye" : "eye.slash")
                     .labelStyle(.titleAndIcon)
                     .font(.footnote.weight(.semibold))
                     .padding(.horizontal, 10)
@@ -78,26 +80,41 @@ struct ComposeBox: View {
         .padding(.horizontal, 8)
         .glassEffect(.regular, in: .rect(cornerRadius: 22))
         .padding(.horizontal, 8)
-        .onAppear { focused = true }
+        .onAppear {
+            focus()
+            // The key bar's Return sends what's waiting here, rather than an empty Return.
+            session.composeReturn = (token, {
+                guard !text.isEmpty else { return false }
+                send(pressReturn: true)
+                return true
+            })
+        }
+        .onDisappear { if session.composeReturn?.owner == token { session.composeReturn = nil } }
         .onChange(of: session.composePastes) { _, _ in clear() }
+    }
+
+    private func focus() {
+        if secure { hiddenFocused = true } else { focused = true }
     }
 
     private func send(pressReturn: Bool) {
         let out = ComposeInput.straightened(text)
-        guard !out.isEmpty || pressReturn else { return }
-        if out.contains("\n") {
+        // Any line break (\n, \r or both) makes it several lines; breaks at the ends are dropped.
+        let lines = KeyMapping.pasteLines(out)
+        if lines.count > 1 {
             // Several lines: confirmed first, typed with Shift-Return between them, and Return is
             // never pressed. The box clears once the paste is confirmed.
             guard session.canSendInput else { session.noteBlockedInput(); return }
             session.requestComposePaste(out)
             return
         }
+        let line = lines.first ?? ""
+        guard !line.isEmpty || pressReturn else { return }
         // Not sent (observing): keep the text so it can be sent once controlling.
-        guard session.typeRaw(pressReturn ? out + "\n" : out) else { return }
+        guard session.typeRaw(pressReturn ? line + "\n" : line) else { return }
         if secure && pressReturn {
-            // A password went in with Return: the Mac's dialog is answered. Get out of its way.
             text = ""
-            withAnimation(.snappy) { isShown = false }
+            onPasswordSent()
             return
         }
         clear()
@@ -110,8 +127,73 @@ struct ComposeBox: View {
         text = ""
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             text = ""
-            focused = true
+            focus()
         }
+    }
+}
+
+/// Hidden entry on a UIKit field that applies every edit itself. A plain secure field empties
+/// itself on the first keystroke after it regains focus (after Show/Hide, a fold, another app),
+/// which would wipe a half-typed password. No autocorrect, prediction, smart punctuation or
+/// Passwords autofill: nothing typed here is learned or suggested later.
+private struct HiddenField: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+    let placeholder: String
+    let onReturn: () -> Void
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        field.isSecureTextEntry = true
+        field.textContentType = nil
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.smartQuotesType = .no
+        field.smartDashesType = .no
+        field.smartInsertDeleteType = .no
+        field.returnKeyType = .send
+        field.font = .preferredFont(forTextStyle: .body)
+        field.adjustsFontForContentSizeCategory = true
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        context.coordinator.parent = self
+        if field.text != text { field.text = text }
+        field.placeholder = placeholder
+        if focused, !field.isFirstResponder {
+            DispatchQueue.main.async { field.becomeFirstResponder() }
+        } else if !focused, field.isFirstResponder {
+            DispatchQueue.main.async { field.resignFirstResponder() }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: HiddenField
+        init(parent: HiddenField) { self.parent = parent }
+
+        func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+            let current = field.text ?? ""
+            guard let r = Range(range, in: current) else { return false }
+            let new = current.replacingCharacters(in: r, with: string)
+            field.text = new
+            parent.text = new
+            return false
+        }
+
+        func textFieldShouldReturn(_ field: UITextField) -> Bool {
+            parent.onReturn()
+            return false
+        }
+
+        func textFieldDidBeginEditing(_ field: UITextField) { if !parent.focused { parent.focused = true } }
+        func textFieldDidEndEditing(_ field: UITextField) { if parent.focused { parent.focused = false } }
     }
 }
 

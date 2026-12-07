@@ -88,7 +88,8 @@ struct HostsListView: View {
                 WelcomeSheet { showWelcome = false }
             }
             .onAppear {
-                if !hasSeenWelcome { showWelcome = true }
+                // No welcome sheet on first launch: the empty list's card has the same three
+                // steps, and Help is one tap away.
                 #if DEBUG
                 if DemoState.current == .addMac { editor = .new }
                 #endif

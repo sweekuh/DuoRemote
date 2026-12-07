@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import CoreGraphics
 @testable import DuoRemote
@@ -46,11 +47,29 @@ struct TouchInterpreterTests {
         _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
         #expect(t.update(touches: [0: CGPoint(x: 105, y: 100)], time: 0.3).isEmpty)   // within the tap slop
         #expect(t.tick(time: 0.46) == [.pointerDelta(CGVector(dx: 5, dy: 0), speed: 0)])
-        let more = t.update(touches: [0: CGPoint(x: 108, y: 100)], time: 0.55)
+        let more = t.update(touches: [0: CGPoint(x: 112, y: 100)], time: 0.6)
         guard case .pointerDelta? = more.first else { Issue.record("no move"); return }
-        let lift = t.update(touches: [:], time: 0.6)
+        let lift = t.update(touches: [:], time: 0.7)
         #expect(lift.count == 1)
         if case .settle? = lift.first {} else { Issue.record("expected only a settle, got \(lift)") }
+    }
+
+    /// A slow press whose thumb flattens and drifts a few points is still a click, where it pressed.
+    @Test mutating func slowPressThatDriftedStillClicks() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.update(touches: [0: CGPoint(x: 104, y: 101)], time: 0.3)
+        #expect(t.tick(time: 0.46) == [.pointerDelta(CGVector(dx: 4, dy: 1), speed: 0)])
+        _ = t.update(touches: [0: CGPoint(x: 105, y: 102)], time: 0.55)
+        #expect(t.update(touches: [:], time: 0.7) == [.settle(undoMoves: 2), .click(.left, at: nil)])
+    }
+
+    /// Creeping for longer than a press is aiming: the lift doesn't click.
+    @Test mutating func longCreepDoesNotClick() {
+        _ = t.update(touches: [0: CGPoint(x: 100, y: 100)], time: 0)
+        _ = t.update(touches: [0: CGPoint(x: 104, y: 100)], time: 0.3)
+        _ = t.tick(time: 0.46)
+        let lift = t.update(touches: [:], time: 1.2)
+        #expect(!lift.contains { if case .click = $0 { true } else { false } })
     }
 
     /// Pressing slowly and carefully on a tiny target is still a click.
@@ -376,6 +395,23 @@ struct TouchIntentGateTests {
 
 @MainActor
 struct ComposeAndNamingTests {
+    @Test func theKeyBarsReturnSendsTheWaitingText() {
+        let s = VNCSession.demo()
+        var sent = 0
+        s.composeReturn = (UUID(), { sent += 1; return true })
+        s.pressReturnKey()
+        #expect(sent == 1)
+        s.composeReturn = (UUID(), { false })   // empty box: an ordinary Return
+        s.pressReturnKey()
+        #expect(sent == 1)
+    }
+
+    @Test func windowsLineBreaksAreSeveralLines() {
+        #expect(KeyMapping.pasteLines("rm -rf build\r\nmake").count == 2)
+        #expect(KeyMapping.pasteLines("rm -rf build\rmake").count == 2)
+        #expect(KeyMapping.pasteLines("hunter2\r\n") == ["hunter2"])
+    }
+
     @Test func returnKeyVersusPastedLines() {
         #expect(ComposeInput.withoutTypedReturn(old: "hello", new: "hello\n") == "hello")
         #expect(ComposeInput.withoutTypedReturn(old: "hello", new: "hel\nlo") == "hello")   // caret mid-text
@@ -410,6 +446,13 @@ struct ComposeAndNamingTests {
         #expect(!Tailnet.looksOff(hostname: "my-mac.local", route: .unresolved, tunnelUp: false))
         #expect(!Tailnet.looksOff(hostname: "my-mac", route: .outside("192.168.1.20"), tunnelUp: false))
         #expect(!Tailnet.isShortName("10"))
+    }
+
+    @Test func observingDragAtTheWholeScreenSaysWhy() {
+        let s = VNCSession.demo()
+        s.viewport.setBounds(CGSize(width: 400, height: 300), insets: .zero, displayScale: 3)
+        InputController(session: s).handle([.grabbed, .pointerDelta(CGVector(dx: 20, dy: 0), speed: 300)])
+        #expect(s.lastBlockedInput != nil)
     }
 
     @Test func observingDragsLookAround() {
@@ -455,5 +498,19 @@ struct ComposeAndNamingTests {
         #expect(abs(centre.x - 200) < 1 && abs(centre.y - 150) < 1)
         s.toggleZoom()
         #expect(s.viewport.isFit)
+    }
+}
+
+@MainActor
+struct ViewportFitTests {
+    @Test func aRotationThatClampsToTheWholeScreenIsFit() {
+        let s = VNCSession.demo()
+        s.viewport.setBounds(CGSize(width: 400, height: 300), insets: .zero, displayScale: 3)
+        s.viewport.zoom(by: 1.01, anchor: CGPoint(x: 200, y: 150))
+        #expect(!s.viewport.isFit)
+        s.viewport.setBounds(CGSize(width: 300, height: 400), insets: .zero, displayScale: 3)
+        s.viewport.setBounds(CGSize(width: 400, height: 300), insets: .zero, displayScale: 3)
+        #expect(s.viewport.scale >= s.viewport.fitScale)
+        #expect(s.viewport.isFit == (abs(s.viewport.scale - s.viewport.fitScale) < 0.0001))
     }
 }

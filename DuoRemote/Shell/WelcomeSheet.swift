@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// First-launch welcome and help: what the app is, setup, gestures and the plain-words disclaimers.
-/// Shown once automatically (`hasSeenWelcome`), and re-openable from the hosts screen.
+/// Help: what the app is, setup, answering pop-ups, gestures and the plain-words disclaimers.
+/// Opened from the hosts screen.
 struct WelcomeSheet: View {
     let onDone: () -> Void
 
@@ -10,6 +10,7 @@ struct WelcomeSheet: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 setupCard
+                popUpsCard
                 gesturesCard
                 securityCard
                 Text("Independent project, not affiliated with, sponsored or endorsed by Apple Inc. or Tailscale Inc. Apple, iPhone, iPad, Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other countries and regions. Tailscale is a trademark of Tailscale Inc. Based on DuoRemote (MIT licence). Provided as-is, with no warranty. Use at your own risk, and only with computers you own or are authorised to access.")
@@ -84,16 +85,45 @@ struct WelcomeSheet: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// What an admin would tell someone answering a Mac's dialogs from a phone.
+    private var popUpsCard: some View {
+        WelcomeCard(title: "Answering pop-ups", symbol: "macwindow") {
+            VStack(alignment: .leading, spacing: 12) {
+                point("**Return** presses the highlighted (blue) button. **esc** presses Cancel.")
+                point("**Password prompts:** click the password field. The text box opens with your typing hidden; type the Mac's password and press Return.")
+                point("**Touch ID prompts:** click **Use Password…** first.")
+                point("**Keychain prompts:** Allow lets that app in this once. Always Allow stops it asking again.")
+                point("**Some approvals may ignore remote clicks,** such as allowing a system extension in Privacy & Security. Those need someone at the Mac.")
+                point("**A Mac with no screen attached:** in System Settings → Energy, turn on Prevent automatic sleeping when the display is off, and Wake for network access. After a restart with FileVault on, the Mac must be unlocked at the Mac before Screen Sharing can connect.")
+            }
+        }
+    }
+
     private var gesturesCard: some View {
         WelcomeCard(title: "Gestures", symbol: "hand.tap") {
             VStack(alignment: .leading, spacing: 12) {
                 gesture("hand.point.up.left", "Drag", "moves the pointer")
-                gesture("hand.tap", "Tap", "clicks")
+                gesture("hand.tap", "Tap", "clicks where the pointer is")
                 gesture("hand.tap.fill", "Two-finger tap", "right-clicks")
                 gesture("arrow.up.and.down.and.arrow.left.and.right", "Two-finger drag", "scrolls")
                 gesture("hand.draw", "Hold, then drag", "drags")
                 gesture("arrow.up.left.and.arrow.down.right", "Pinch", "zooms")
                 gesture("hand.raised.fingers.spread", "Three-finger drag", "pans when zoomed in")
+                Divider()
+                Label {
+                    Text("**Small buttons.** The magnifier beside Observing zooms in on the pointer, and back out. Move slowly for finer control; the pointer stays put as you lift.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "plus.magnifyingglass").foregroundStyle(.indigo)
+                }
+                Label {
+                    Text("**Click where I touch** (••• → When I touch the screen): touch and hold to aim, with a magnifier above your finger, then lift to click. Hold still again to drag.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "hand.tap").foregroundStyle(.indigo)
+                }
                 Divider()
                 Label {
                     Text(LocalizedStringKey(SetupText.observeControl))
@@ -186,5 +216,5 @@ nonisolated enum SetupText {
 
     static let addMac = "Tap Add Mac. Use your Mac account name and its login password, even if your Mac logs in automatically."
 
-    static let observeControl = "**Observing, then Controlling.** Every connection starts by only showing the Mac: taps and typing stay on this device. Tap Observing at the top of the screen to control the Mac; an orange edge means you're in control."
+    static let observeControl = "**Observing, then Controlling.** Every connection starts by only showing the Mac: taps and typing stay on this device, and when zoomed in a drag looks around. Tap Observing at the top of the screen to control the Mac; an orange edge means you're in control."
 }

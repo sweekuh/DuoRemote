@@ -48,6 +48,8 @@ final class InputController {
         // that would reach the Mac is dropped, with the notice.
         if !session.canSendInput, let local = intent.whileObserving {
             guard let next = local else { return }
+            // At the whole screen there's nowhere to look: say why the drag did nothing.
+            if session.viewport.isFit { session.noteBlockedInput(); return }
             intent = next
         } else if intent.reachesMac, !session.canSendInput {
             session.noteBlockedInput()
@@ -185,8 +187,8 @@ extension TouchIntent {
         switch self {
         case let .pointerDelta(d, _, _), let .scroll(d): .some(.pan(d))
         case let .scrollEnded(v): .some(.panEnded(velocity: v))
-        // Holding before a drag: nothing is pressed, so nothing to say.
-        case .grabbed, .buttonDown: .some(nil)
+        // Holding or aiming before a drag or click: nothing is pressed yet, so nothing to say.
+        case .grabbed, .buttonDown, .aimBegan: .some(nil)
         default: nil
         }
     }

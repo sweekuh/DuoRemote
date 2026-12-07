@@ -18,10 +18,11 @@ struct SessionMenu: View {
 
     var body: some View {
         Menu {
-            Picker("Input mode", selection: $session.inputMode) {
-                Label("Trackpad", systemImage: "rectangle.and.hand.point.up.left").tag(InputMode.trackpad)
-                Label("Direct touch", systemImage: "hand.tap").tag(InputMode.direct)
+            Picker("When I touch the screen", selection: $session.inputMode) {
+                Label("Move the pointer", systemImage: "rectangle.and.hand.point.up.left").tag(InputMode.trackpad)
+                Label("Click where I touch", systemImage: "hand.tap").tag(InputMode.direct)
             }
+            .pickerStyle(.menu)
             Toggle(isOn: $autoCompose) {
                 Label("Text box on click into text", systemImage: "character.cursor.ibeam")
             }

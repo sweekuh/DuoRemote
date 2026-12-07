@@ -9,9 +9,12 @@ struct SessionScreen: View {
     @State private var keyboardShown = false
     @State private var barCollapsed = false
     /// The text box opened itself on a click into text (see `composeRequests`).
-    /// The text box's text and hidden-entry state, shared by both layouts' boxes.
+    /// The text box's text and hidden-entry state, shared by both layouts' boxes. Hidden entry
+    /// stays on for the session once it's on, until the user taps Show.
     @State private var composeText = ""
     @State private var composeSecure = false
+    /// The box closed itself after a hidden password went in with Return.
+    @State private var closedAfterPassword = false
     @State private var barHeight: CGFloat = 0
     @State private var safeInsets = EdgeInsets()
     @State private var composeShown = false
@@ -128,7 +131,8 @@ struct SessionScreen: View {
                 if let f = laptopFold, composeShown {
                     let stripTop = deckMode == .keyboard ? f.minY - max((Self.stripHeight - f.height) / 2, 0) : .infinity
                     let top = min(keyboardTop ?? fullSize.height, stripTop)
-                    ComposeBox(session: session, isShown: $composeShown, text: $composeText, secure: $composeSecure)
+                    ComposeBox(session: session, isShown: $composeShown, text: $composeText, secure: $composeSecure,
+                               onPasswordSent: passwordSent)
                         .padding(.bottom, max(fullSize.height - top, 0) + 6)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .ignoresSafeArea()
@@ -145,9 +149,11 @@ struct SessionScreen: View {
             }
             .onChange(of: composeShown) { was, shown in
                 if was, !shown {
-                    session.composeDismissed()
+                    // Closed by the user: don't open it again on every click into text. Closed after
+                    // a password: a refused one brings the same field back, so stay ready.
+                    if !closedAfterPassword { session.composeDismissed() }
+                    closedAfterPassword = false
                     composeText = ""
-                    composeSecure = false
                 }
             }
             .onChange(of: session.composeRequests) { _, _ in
@@ -169,6 +175,11 @@ struct SessionScreen: View {
             // avoidance did, even with ignoresSafeArea further in). The normal layout keeps it so
             // the key bar rides the keyboard.
             .ignoresSafeArea(.keyboard, edges: laptopFold != nil ? .all : [])
+    }
+
+    private func passwordSent() {
+        closedAfterPassword = true
+        withAnimation(.snappy) { composeShown = false }
     }
 
     private var pasteConfirmShown: Binding<Bool> {
@@ -244,7 +255,8 @@ struct SessionScreen: View {
                 if !barCollapsed {
                     VStack(spacing: 6) {
                         if composeShown {
-                            ComposeBox(session: session, isShown: $composeShown, text: $composeText, secure: $composeSecure)
+                            ComposeBox(session: session, isShown: $composeShown, text: $composeText, secure: $composeSecure,
+                               onPasswordSent: passwordSent)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                         SessionBar(session: session, coordinator: coordinator, split: barSplit,
@@ -672,7 +684,7 @@ enum FailureText {
         case .outsideTailscale:
             "This Mac isn't reached through Tailscale, so your saved password wasn't sent. Turn on Tailscale, then tap Try Again."
         case .tailscaleOff:
-            "Tailscale isn't connected on this \(device), so your password wasn't sent. Turn on Tailscale, then tap Try Again."
+            "Tailscale isn't connected on this \(device), so your password wasn't sent. Turn on Tailscale, then tap Try Again. Not using Tailscale? In Edit Mac, use the Mac's local name (ending in .local) or its IP address."
         case .notFound(let name):
             "Nothing answers to “\(name)”, so nothing was sent. Turn on Tailscale on this \(device), or check the name in Edit Mac."
         case .insecureAuthentication:

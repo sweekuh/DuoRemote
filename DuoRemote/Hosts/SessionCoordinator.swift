@@ -34,6 +34,8 @@ final class SessionCoordinator {
     private(set) var outsideTailscaleAddress: String?
     /// Set with `credentialPrompt` when the Mac just refused a sign-in, so the sheet says why it's back.
     private(set) var signInRefused = false
+    /// The outside-Tailscale address the refused sign-in had been approved for, for Sign In….
+    private var refusedApprovedAddress: String?
     /// The account name the Mac just refused, so the sheet can name it.
     private(set) var refusedUsername: String?
     /// The Mac whose address is being looked up and checked, before anything is sent to it.
@@ -88,7 +90,7 @@ final class SessionCoordinator {
     /// Mac just refused: each refused try makes it wait longer).
     func signInAgain() {
         guard let host = activeHost else { return }
-        prompt(host, outsideAddress: nil, refusedUsername: refusedUsername, refused: true)
+        prompt(host, outsideAddress: refusedApprovedAddress, refusedUsername: refusedUsername, refused: true)
     }
 
     /// Drops the current connection and makes a new one (the screen never arrived).
@@ -168,6 +170,7 @@ final class SessionCoordinator {
     }
 
     private func prompt(_ host: Host, outsideAddress: String?, refusedUsername: String? = nil, refused: Bool = false) {
+        if !refused { refusedApprovedAddress = nil }
         outsideTailscaleAddress = outsideAddress
         signInRefused = refused
         self.refusedUsername = refused ? refusedUsername : nil
@@ -250,6 +253,7 @@ final class SessionCoordinator {
             // An address outside Tailscale the user already agreed to: keep it, so the retyped
             // password can go there without asking again.
             let approved = credentials?.approvedAddress
+            refusedApprovedAddress = approved
             credentials = nil
             if let host = activeHost { prompt(host, outsideAddress: approved, refusedUsername: tried, refused: true) }
         case .disconnected(let failure) where RetryPolicy.shouldRetry(failure):

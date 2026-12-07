@@ -57,6 +57,9 @@ struct TouchInterpreter {
         case oneMoving(id: Int, last: CGPoint)
         /// Trackpad: held still. Nothing is pressed until the finger moves.
         case grabbed(id: Int, at: CGPoint, t0: TimeInterval)
+        /// Trackpad: a slow press that crept as the finger flattened. Lifted soon and close by, it's
+        /// still a click where it was pressed; further or longer, an ordinary fine move.
+        case creeping(id: Int, start: CGPoint, last: CGPoint, t0: TimeInterval, moves: Int)
         /// Direct: held; the finger steers the pointer finely and lifting clicks.
         case aiming(id: Int, last: CGPoint, still: CGPoint, stillSince: TimeInterval)
         /// Direct: the second hold pressed the button. Tremor within `pressSlop` doesn't drag.
@@ -132,6 +135,23 @@ struct TouchInterpreter {
                 // A slow press lifted is a click. A finger that rested, or one joined by a second
                 // to pinch, sends nothing: nothing was pressed.
                 if touches[id] == nil, t - t0 < thresholds.restDuration { out.append(.click(.left, at: nil)) }
+                state = n == 0 ? .idle : .finishing
+            }
+
+        case let .creeping(id, start, last, t0, moves):
+            if n == 1, let p = touches[id] {
+                velocity.add(p, t)
+                out.append(.pointerDelta(CGVector(dx: p.x - last.x, dy: p.y - last.y), speed: velocity.speed))
+                drift.add(p, t, moved: true)
+                state = p.distance(to: start) > thresholds.slop
+                    ? .oneMoving(id: id, last: p)
+                    : .creeping(id: id, start: start, last: p, t0: t0, moves: moves + 1)
+            } else if touches[id] == nil, t - t0 < thresholds.restDuration {
+                out.append(.settle(undoMoves: moves))
+                out.append(.click(.left, at: nil))
+                state = n == 0 ? .idle : .finishing
+            } else {
+                out.append(.settle(undoMoves: touches[id] == nil ? drift.movesToUndo(liftTime: t) : 0))
                 state = n == 0 ? .idle : .finishing
             }
 
@@ -260,7 +280,7 @@ struct TouchInterpreter {
             velocity.reset(last, t)
             if last.distance(to: start) > thresholds.pressSlop {
                 // Creeping, not resting: the finest kind of pointer move, never a drag.
-                state = .oneMoving(id: id, last: last)
+                state = .creeping(id: id, start: start, last: last, t0: t0, moves: 1)
                 drift.add(last, t, moved: true)
                 return [.pointerDelta(CGVector(dx: last.x - start.x, dy: last.y - start.y), speed: 0)]
             }
@@ -279,7 +299,7 @@ struct TouchInterpreter {
         defer { state = .idle }
         switch state {
         case .holding, .pressed: return [.settle(undoMoves: 0), .buttonUp]
-        case .oneMoving, .aiming, .grabbed: return [.settle(undoMoves: 0)]
+        case .oneMoving, .aiming, .grabbed, .creeping: return [.settle(undoMoves: 0)]
         default: return []
         }
     }

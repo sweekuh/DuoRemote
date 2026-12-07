@@ -74,7 +74,11 @@ struct Viewport: Equatable {
         self.insets = insets
         self.displayScale = displayScale
         guard hasContent else { return }
-        if isFit { applyFit() } else if let anchor { setScale(scale, keeping: anchor) }
+        if isFit { applyFit() } else if let anchor {
+            setScale(scale, keeping: anchor)
+            // A rotation or fold can leave a zoom at (or clamped to) the whole screen.
+            isFit = abs(scale - fitScale) < 0.0001
+        }
     }
 
     // MARK: Gestures

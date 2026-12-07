@@ -76,6 +76,8 @@ final class VNCSession {
     @ObservationIgnored var pasteFromCompose = false
     /// Counts confirmed pastes that came from the text box: it clears its text on each.
     var composePastes = 0
+    /// The open text box's Return: true if it sent its waiting text (with Return).
+    @ObservationIgnored var composeReturn: (owner: UUID, send: () -> Bool)?
     /// Zoomed in from the whole screen: the zoom button offers to go back out.
     private(set) var zoomedIn = false
     /// Recent connection events (state, auth, framebuffer, clipboard) for the diagnostics sheet.
@@ -309,6 +311,13 @@ final class VNCSession {
     /// I-beam, the click was (very likely) into text → ask the shell for the compose box.
     /// The user closed the compose box: don't reopen it until the pointer has left text.
     func composeDismissed() { autoComposeArmed = false }
+
+    /// The key bar's and deck's Return: sends the text box's waiting text first, if there is any,
+    /// so a password isn't left unsent behind an empty Return.
+    func pressReturnKey() {
+        if composeReturn?.send() == true { return }
+        press(.return)
+    }
 
     private func checkForTextClick() {
         Task { @MainActor [weak self] in

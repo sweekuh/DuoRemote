@@ -81,6 +81,9 @@ struct KeyBarModifierKeys: View {
             ForEach(Modifier.allCases, id: \.self) { modifier in
                 let mode = session.modifiers.mode(of: modifier)
                 Button {
+                    // While observing a latched modifier would ride on the first click after
+                    // Control (a stray ⌃ turns it into a right-click).
+                    guard session.canSendInput else { session.noteBlockedInput(); return }
                     haptic += 1
                     session.modifiers.keyTapped(modifier)
                 } label: {
@@ -206,7 +209,8 @@ private struct RepeatingKey<Label: View>: View {
 
     var body: some View {
         Button {
-            if !repeats { session.press(key) }
+            guard !repeats else { return }
+            if key == .return { session.pressReturnKey() } else { session.press(key) }
         } label: {
             KeyCap(label: label, state: .off, accent: accent)
         }

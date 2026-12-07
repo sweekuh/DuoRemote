@@ -37,9 +37,9 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker("Default input mode", selection: $inputMode) {
-                        Text("Trackpad").tag(InputMode.trackpad.rawValue)
-                        Text("Direct touch").tag(InputMode.direct.rawValue)
+                    Picker("When I touch the screen", selection: $inputMode) {
+                        Text("Move the pointer").tag(InputMode.trackpad.rawValue)
+                        Text("Click where I touch").tag(InputMode.direct.rawValue)
                     }
                     Toggle("Natural scrolling", isOn: Binding(get: { !invertScroll }, set: { invertScroll = !$0 }))
                     VStack(alignment: .leading) {
