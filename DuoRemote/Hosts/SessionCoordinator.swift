@@ -44,6 +44,8 @@ final class SessionCoordinator {
     /// The open connection goes through Tailscale and this Mac's password is saved: Type my Mac
     /// password is offered.
     private(set) var canTypeSavedPassword = false
+    /// What confirms it's the owner before the saved password is typed, as this device has it.
+    let ownerCheck = OwnerCheck.current()
 
     private struct Credentials {
         var username: String
@@ -52,6 +54,8 @@ final class SessionCoordinator {
         var approvedAddress: String?
         /// Read from the Keychain rather than typed for this connection.
         var saved = false
+        /// Typed for this connection with Remember on: it's now the saved one too.
+        var remembered = false
     }
 
     // Everything below is bookkeeping, not UI state.
@@ -96,10 +100,13 @@ final class SessionCoordinator {
     }
 
     /// Connects with credentials just entered (which may not be saved).
-    /// - Parameter approvedAddress: an address outside Tailscale the user agreed to send them to.
-    func connect(_ host: Host, username: String, password: String, approvedAddress: String? = nil) {
+    /// - Parameters:
+    ///   - approvedAddress: an address outside Tailscale the user agreed to send them to.
+    ///   - remembered: Remember was on, so this is now the saved password.
+    func connect(_ host: Host, username: String, password: String, approvedAddress: String? = nil, remembered: Bool = false) {
         retryAttempt = 0
-        startConnect(host, given: Credentials(username: username, password: password, approvedAddress: approvedAddress))
+        startConnect(host, given: Credentials(username: username, password: password, approvedAddress: approvedAddress,
+                                              remembered: remembered))
     }
 
     /// Try Again from the shell's disconnected overlay: re-checks the route, keeps a password
@@ -178,6 +185,15 @@ final class SessionCoordinator {
             if active === session { session.showToast("Not typed", symbol: "xmark.circle") }
             return false
         }
+        // The lock card can't see the screen behind a screen saver or a sleeping display: the
+        // password goes only into the lock screen's own field, read just now.
+        if case .lockScreen = target {
+            guard await session.lockFieldShowing() == true, canTypeSavedPassword, active === session,
+                  activeHost?.id == host.id, stillShowing(target, in: session) else {
+                if active === session { session.showToast("Not typed: the Mac's password field isn't showing", symbol: "xmark.circle") }
+                return false
+            }
+        }
         if !session.canSendInput { session.requestControl() }
         guard session.typeRaw(password) else {
             session.showToast("Not typed", symbol: "xmark.circle")
@@ -189,7 +205,8 @@ final class SessionCoordinator {
 
     private func stillShowing(_ target: PasswordTarget, in session: VNCSession) -> Bool {
         switch target {
-        case .dialog(let popup): popup.asksForMacPassword && session.popupStillShown(popup)
+        // Its words as read now, not when the card first offered it.
+        case .dialog(let popup): session.popup?.asksForMacPassword == true && session.popupStillShown(popup)
         case .lockScreen: session.macLocked
         }
     }
@@ -293,6 +310,7 @@ final class SessionCoordinator {
         activeHost = host
         active = session
         activeOverTailscale = overTailscale && blocked == nil
+        session.signedInWithSavedPassword = credentials.map { $0.saved || $0.remembered } ?? false
         checkSavedPassword()
         observe(session)
 
@@ -445,3 +463,22 @@ extension SessionCoordinator {
     }
 }
 #endif
+
+/// How this device confirms it's the owner: Face ID, Touch ID, Optic ID, or the passcode.
+struct OwnerCheck {
+    let name: String
+    let symbol: String
+
+    static func current() -> OwnerCheck {
+        let context = LAContext()
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else {
+            return OwnerCheck(name: "your passcode", symbol: "lock.fill")
+        }
+        switch context.biometryType {
+        case .faceID: return OwnerCheck(name: "Face ID", symbol: "faceid")
+        case .touchID: return OwnerCheck(name: "Touch ID", symbol: "touchid")
+        case .opticID: return OwnerCheck(name: "Optic ID", symbol: "opticid")
+        default: return OwnerCheck(name: "your passcode", symbol: "lock.fill")
+        }
+    }
+}

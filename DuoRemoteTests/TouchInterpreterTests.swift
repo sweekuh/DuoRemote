@@ -618,6 +618,10 @@ struct PopupScoutTests {
         #expect(!PopupScout.isMacPasswordPrompt("Enter your name and password for the server \u{201C}nas\u{201D}."))
         #expect(!PopupScout.isMacPasswordPrompt("iCloud needs your password to allow this"))
         #expect(!PopupScout.isMacPasswordPrompt("The Wi-Fi network \u{201C}Home\u{201D} requires a WPA2 password."))
+        // "Unlock" alone is how password managers and disks ask, too.
+        #expect(!PopupScout.isMacPasswordPrompt("Enter your master password to unlock 1Password"))
+        #expect(!PopupScout.isMacPasswordPrompt("Enter a password to unlock the disk image \u{201C}Backup\u{201D}"))
+        #expect(!PopupScout.isMacPasswordPrompt("Enter the passcode to unlock this device. To allow this, continue."))
         let lines = [PopupScout.Line(text: "Enter the password for your Apple Account.", rect: CGRect(x: 380, y: 420, width: 400, height: 26))]
         let p = PopupScout.popup(buttons: [button("Cancel", x: 400), button("Continue", x: 600, isDefault: true)],
                                  lines: lines, recent: nil, screen: screen)
@@ -630,16 +634,24 @@ struct PopupScoutTests {
         let clock = PopupScout.Line(text: "9:41", rect: CGRect(x: 1290, y: 260, width: 300, height: 180))
         let field = PopupScout.Line(text: "Enter Password", rect: CGRect(x: 1340, y: 1400, width: 200, height: 30))
         let name = PopupScout.Line(text: "Zach", rect: CGRect(x: 1400, y: 1340, width: 80, height: 30))
-        #expect(PopupScout.lockScreen(lines: [clock], area: whole, screen: screen) == true)
+        #expect(PopupScout.lockScreen(lines: [clock, name, field], area: whole, screen: screen) == true)
         #expect(PopupScout.lockScreen(lines: [name, field], area: whole, screen: screen) == true)
+        // A big clock alone may be a screen saver: can't tell either way.
+        #expect(PopupScout.lockScreen(lines: [clock], area: whole, screen: screen) == nil)
+        // A dark screen (the display asleep) can't tell either.
+        #expect(PopupScout.lockScreen(lines: [], area: whole, screen: screen) == nil)
         // Part of the screen: can't tell from a field alone.
         #expect(PopupScout.lockScreen(lines: [field], area: CGRect(x: 1200, y: 1300, width: 500, height: 200), screen: screen) == nil)
         // A busy page with a login field isn't the lock screen.
         let page = (0..<20).map { PopupScout.Line(text: "Line \($0) of a web page", rect: CGRect(x: 200, y: 100 + CGFloat($0) * 60, width: 600, height: 30)) }
-        #expect(PopupScout.lockScreen(lines: page + [field], area: whole, screen: screen) == false)
+        #expect(PopupScout.lockScreen(lines: page + [field], area: whole, screen: screen) == nil)
+        #expect(PopupScout.lockScreen(lines: page, area: whole, screen: screen) == false)
         // A small clock in the menu bar isn't its big clock.
         let menuClock = PopupScout.Line(text: "9:41", rect: CGRect(x: 2700, y: 10, width: 60, height: 28))
         #expect(PopupScout.lockScreen(lines: [menuClock], area: whole, screen: screen) == false)
+        // The field check the lock card makes before typing.
+        #expect(PopupScout.showsPasswordField(lines: [name, field], screen: screen))
+        #expect(!PopupScout.showsPasswordField(lines: [clock, name], screen: screen))
     }
 
     @Test func theSameDialogReadAgainIsTheSame() {
@@ -780,11 +792,59 @@ struct PopupSessionTests {
         #expect(s.answer(allow))
         await s.lookForPopup(now: ProcessInfo.processInfo.systemUptime + 1.5)   // the demo dialog never goes
         #expect(s.popup?.buttons.map(\.label) == ["Don't Allow", "Allow"])
-        #expect(s.popupNote == .stillOpen)
+        #expect(s.popupNote == .stillOpen(clicked: "Allow", wasDefault: true))
         #expect(s.answered == 0)
         s.pressReturnForPopup()
         #expect(s.popup == nil)
         #expect(s.popupNote == nil)
+    }
+
+    @Test func anIgnoredCancelIsOfferedEscapeNotReturn() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        let dontAllow = try #require(s.popup?.buttons.first)
+        #expect(s.answer(dontAllow))
+        await s.lookForPopup(now: ProcessInfo.processInfo.systemUptime + 1.5)
+        // Return would press Allow, the other button: only Escape is offered.
+        #expect(s.popupNote == .stillOpen(clicked: "Don't Allow", wasDefault: false))
+        s.pressEscapeForPopup()
+        #expect(s.popup == nil)
+        #expect(PopupScout.isCancelLike("Don't Allow"))
+        #expect(!PopupScout.isCancelLike("Allow"))
+        #expect(!PopupScout.isCancelLike("Always Allow"))
+    }
+
+    @Test func aChangedTitleMeansADifferentDialog() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        let popup = try #require(s.popup)
+        #expect(popup.titleSignature != 0)
+        #expect(s.popupStillShown(popup))
+        paint(CGRect(x: popup.titleRect.minX + 4, y: popup.titleRect.minY + 2, width: 6, height: 6), in: s)
+        #expect(!s.popupStillShown(popup))
+    }
+
+    @Test func aHiddenDialogStillStopsTypingUntilItsGone() async throws {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        let popup = try #require(s.popup)
+        s.dismissPopup()
+        #expect(s.popup == nil)
+        #expect(s.dismissedPopup != nil)
+        #expect(s.typingBlockedReason == "Answer the pop-up first")
+        #expect(await s.openApp(named: "Safari") == false)
+        s.toggleDictation()
+        #expect(!s.dictation.isOn)
+        s.unhidePopup()
+        #expect(s.popup?.isSame(as: popup) == true)
+        #expect(s.dismissedPopup == nil)
+        // Gone from the Mac: typing is fine again.
+        s.dismissPopup()
+        paint(popup.region, in: s, red: 0.3, green: 0.6, blue: 0.7)
+        s.updates.record(popup.region, at: ProcessInfo.processInfo.systemUptime)
+        await s.lookForPopup(now: ProcessInfo.processInfo.systemUptime + 1.5)
+        #expect(s.dismissedPopup == nil)
+        #expect(s.typingBlockedReason == nil)
     }
 
     @Test func aDialogThatGoesAfterTheClickIsAnswered() async throws {
@@ -861,6 +921,14 @@ struct ShortcutTests {
         #expect(SpotlightText.query("\n\t ") == "")
     }
 
+    @Test func returnWaitsForSpotlightToShowTheName() {
+        #expect(SpotlightText.shows("Activity Monitor", in: ["Spotlight Search", "ActivityMonitor — Application"]))
+        #expect(SpotlightText.shows("System Settings", in: ["system settings"]))
+        #expect(SpotlightText.shows("Café", in: ["Cafe"]))
+        #expect(!SpotlightText.shows("Safari", in: ["Messages", "Mail"]))
+        #expect(!SpotlightText.shows("...", in: ["anything"]))
+    }
+
     @Test func bonjourTargetsBecomeHostnames() {
         #expect(NearbyMacs.hostname(fromTarget: "Studio-Mac.local.") == "Studio-Mac.local")
         #expect(NearbyMacs.hostname(fromTarget: ".") == "")
@@ -868,14 +936,24 @@ struct ShortcutTests {
 
     @Test func lockAndOpenAppTakeControl() async {
         let s = VNCSession.demo()
+        s.unlockCheckDelay = .milliseconds(10)
         #expect(!s.canSendInput)
         #expect(s.lockMac())
         #expect(s.canSendInput)
         #expect(s.macLocked)
-        // Nothing is typed blind into the lock screen.
+        // Nothing is typed blind into the lock screen, even with its card hidden.
         #expect(await s.openApp(named: "Safari") == false)
         #expect(s.toast?.text == "Unlock the Mac first")
         s.closeLockCard()
+        #expect(s.lockCardClosed)
+        #expect(await s.openApp(named: "Safari") == false)
+        s.showLockCard()
+        #expect(s.macLocked)
+        s.notePasswordTyped(onLockScreen: true)
+        s.pressReturnOnLockScreen()
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(!s.macLocked)
+        #expect(s.toast?.text == "Unlocked")
         s.observe()
         #expect(await s.openApp(named: "Safari"))
         #expect(s.canSendInput)
@@ -890,16 +968,41 @@ struct ShortcutTests {
         #expect(s.toast?.text == "Answer the pop-up first")
     }
 
-    @Test func theLockCardTypesThenOffersReturn() {
+    @Test func theLockCardTypesThenOffersReturnThenChecks() async {
         let s = VNCSession.demo()
+        s.unlockCheckDelay = .milliseconds(10)
         s.lockMac()
         s.notePasswordTyped(onLockScreen: true)
-        #expect(s.lockPasswordTyped)
+        #expect(s.lockNote == .typed)
         #expect(s.toast == nil)
         s.pressReturnOnLockScreen()
-        #expect(!s.lockPasswordTyped)
+        #expect(s.lockNote == .unlocking)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(s.lockNote == nil)
+        #expect(!s.macLocked)
+    }
+
+    @Test func aRefusedLockScreenPasswordSaysSo() async {
+        let s = VNCSession.demo()
+        s.unlockCheckDelay = .milliseconds(10)
+        s.lockMac()
+        // Typed by hand (not the saved one), and the demo lock screen keeps asking.
+        s.notePasswordSent()
+        #expect(s.lockNote == .unlocking)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(s.lockNote == .refused(saved: false))
+        #expect(s.macLocked)
         s.closeLockCard()
         #expect(!s.macLocked)
+        #expect(s.lockCardClosed)
+    }
+
+    @Test func dictationWontStartOverAPopUp() async {
+        let s = VNCSession.demo()
+        await s.lookForPopup(now: 100)
+        s.toggleDictation()
+        #expect(!s.dictation.isOn)
+        #expect(s.toast?.text == "Answer the pop-up first")
     }
 
     @Test func aLatchedModifierIsntSpentOnAPopUpButton() async throws {
@@ -929,12 +1032,12 @@ struct ShortcutTests {
         #expect(await c.typeSavedPassword(into: .lockScreen) == false)
     }
 
-    @Test func aTypedPasswordWithoutADialogOffersReturn() {
+    @Test func aTypedPasswordWithoutADialogJustSaysSo() {
         let s = VNCSession.demo()
         s.notePasswordTyped()
         #expect(s.passwordsTyped == 1)
         #expect(s.popupNote == nil)
-        #expect(s.toast?.offersReturn == true)
+        #expect(s.toast?.text == "Password typed")
     }
 
     @Test func goingBackToObservingStopsDictation() {

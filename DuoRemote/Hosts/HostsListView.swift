@@ -820,7 +820,7 @@ private struct NearbyMacsSection: View {
             Text("On this network")
         } footer: {
             if onTailscale {
-                Text("Found on Tailscale too, so its Tailscale name is filled in: it works away from home, and a saved password can be sent.")
+                Text("Tailscale answers to the same name, so that name is filled in: it's probably this Mac, and it works away from home. Check it's the right Mac before saving a password.")
             } else {
                 Text("A Mac found here by its .local name is reached on this network only, not through Tailscale, so its password isn't sent automatically. Away from home, use its Tailscale name.")
             }

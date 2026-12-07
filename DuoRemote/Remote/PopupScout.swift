@@ -25,10 +25,14 @@ nonisolated struct Popup: Equatable, Sendable {
     /// The dialog mentions a password (an admin or keychain prompt), and has a field for it
     /// (a Touch ID prompt asks for Use Password… first).
     let asksForPassword: Bool
-    /// It's macOS asking for this Mac's own password (an admin, keychain or unlock prompt), in
-    /// words macOS uses for those: the saved Mac password may be typed into it. Not an Apple
-    /// Account, server or website prompt.
+    /// It's macOS asking for this Mac's own password (an admin or keychain prompt), in words
+    /// macOS uses for those: the saved Mac password may be typed into it. Not an Apple Account,
+    /// server, website, disk or password-manager prompt.
     var asksForMacPassword = false
+    /// The dialog's top line of text (its title, usually), and a hash of its pixels: a
+    /// different dialog with the same buttons in the same place doesn't pass for this one.
+    var titleRect = CGRect.null
+    var titleSignature: UInt64 = 0
 
     var buttonsRect: CGRect { buttons.reduce(CGRect.null) { $0.union($1.rect) } }
 
@@ -163,38 +167,54 @@ nonisolated enum PopupScout {
         let mentionsPassword = text.contains { $0.text.range(of: "password", options: .caseInsensitive) != nil }
         let touchID = group.contains { $0.label == "Use Password..." }
         let asks = mentionsPassword && !touchID
+        let title = text.min { $0.rect.minY < $1.rect.minY }?.rect ?? .null
         return Popup(buttons: macOrder(group), region: region, asksForPassword: asks,
-                     asksForMacPassword: asks && isMacPasswordPrompt(text.map(\.text).joined(separator: " ")))
+                     asksForMacPassword: asks && isMacPasswordPrompt(text.map(\.text).joined(separator: " ")),
+                     titleRect: title)
+    }
+
+    /// Labels that turn a dialog down. Escape presses a dialog's cancel button, so a Mac
+    /// that ignored a click on one of these can be answered with Escape instead.
+    static func isCancelLike(_ label: String) -> Bool {
+        ["Cancel", "Don't Allow", "Deny", "Not Now", "Don't Trust", "Don't Send", "Later", "Remind Me Later",
+         "Remind Me Tomorrow", "Ignore", "Close", "Skip"].contains(label)
     }
 
     /// How macOS words its own password prompts: "Enter your password to allow this", "…in your
-    /// keychain", "an administrator name and password", "…wants to make changes", "…to unlock".
-    /// Prompts for some other account's password don't count, even when they borrow a phrase.
+    /// keychain", "an administrator name and password", "…wants to make changes". Prompts for
+    /// some other password (an account, a disk, a password manager's vault) don't count, even
+    /// when they borrow a phrase.
     static func isMacPasswordPrompt(_ text: String) -> Bool {
         let t = text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
-        let mac = ["to allow this", "keychain", "administrator", "wants to make changes", "unlock"]
-        let other = ["apple account", "apple id", "icloud", "server", "website", "internet account", "game center"]
+        let mac = ["to allow this", "keychain", "administrator", "wants to make changes"]
+        let other = ["apple account", "apple id", "icloud", "server", "website", "internet account", "game center",
+                     "passcode", "master password", "vault", "disk image", "encrypted", "1password", "bitwarden"]
         return mac.contains { t.contains($0) } && !other.contains { t.contains($0) }
     }
 
-    /// Whether the text read looks like the Mac's lock screen: its big clock at the top centre, or
-    /// its password field ("Enter Password") low in the centre of an otherwise nearly empty
-    /// screen. nil = can't tell from this part of the screen.
-    static func lockScreen(lines: [Line], area: CGRect, screen: CGSize) -> Bool? {
-        let w = screen.width, h = screen.height
-        let whole = area.width >= 0.95 * w && area.height >= 0.95 * h
-        func centred(_ r: CGRect) -> Bool { abs(r.midX - w / 2) < 0.12 * w }
-        let clock = lines.contains { line in
-            line.text.trimmingCharacters(in: .whitespaces).wholeMatch(of: /\d{1,2}:\d{2}/) != nil
-                && line.rect.height >= 0.06 * h && centred(line.rect) && line.rect.midY < 0.45 * h
-        }
-        let field = lines.contains { line in
+    /// The lock screen's password field: "Enter Password" (or "Touch ID or Enter Password"),
+    /// centred, in the lower half of the screen.
+    static func showsPasswordField(lines: [Line], screen: CGSize) -> Bool {
+        lines.contains { line in
             let t = line.text.trimmingCharacters(in: .whitespaces).lowercased()
             return (t == "enter password" || t == "touch id or enter password")
-                && centred(line.rect) && line.rect.midY > 0.5 * h
+                && abs(line.rect.midX - screen.width / 2) < 0.12 * screen.width && line.rect.midY > 0.5 * screen.height
         }
-        if clock || (field && whole && lines.count <= 12) { return true }
-        return whole ? false : nil
+    }
+
+    /// Whether the whole screen read is the Mac's lock screen: its password field ("Enter
+    /// Password") low in the centre of an otherwise nearly empty screen. A big clock alone (a
+    /// screen saver can show one) or a dark screen (the display asleep) can't tell either way.
+    /// nil = can't tell.
+    static func lockScreen(lines: [Line], area: CGRect, screen: CGSize) -> Bool? {
+        let w = screen.width, h = screen.height
+        guard area.width >= 0.95 * w, area.height >= 0.95 * h, !lines.isEmpty else { return nil }
+        if showsPasswordField(lines: lines, screen: screen) { return lines.count <= 12 ? true : nil }
+        let clock = lines.contains { line in
+            line.text.trimmingCharacters(in: .whitespaces).wholeMatch(of: /\d{1,2}:\d{2}/) != nil
+                && line.rect.height >= 0.06 * h && abs(line.rect.midX - w / 2) < 0.12 * w && line.rect.midY < 0.45 * h
+        }
+        return clock ? nil : false
     }
 
     /// Left to right along a row, top to bottom down a stack.
@@ -341,15 +361,7 @@ nonisolated enum PopupReader {
     ///   - image: the part of the framebuffer at `origin` (pixels).
     ///   - recent: where the screen just changed, in framebuffer pixels.
     static func read(_ image: CGImage, origin: CGPoint, screen: CGSize, recent: CGRect?) -> Result? {
-        // Big areas (a whole 5K screen) are read at half size: dialog text stays legible.
-        let factor: CGFloat = image.width * image.height > 6_000_000 ? 0.5 : 1
-        let source = factor < 1 ? scaled(image, by: factor) ?? image : image
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = false
-        let handler = VNImageRequestHandler(cgImage: source, options: [:])
-        guard (try? handler.perform([request])) != nil, let results = request.results else { return nil }
-
+        guard let results = recognize(image) else { return nil }
         let w = CGFloat(image.width), h = CGFloat(image.height)
         func toScreen(_ box: CGRect) -> CGRect {
             // Vision: normalised, origin bottom-left.
@@ -374,10 +386,36 @@ nonisolated enum PopupReader {
         }
         let area = CGRect(origin: origin, size: CGSize(width: w, height: h))
         let locked = PopupScout.lockScreen(lines: lines, area: area, screen: screen)
-        guard let popup = PopupScout.popup(buttons: buttons, lines: lines, recent: recent, screen: screen) else {
+        guard var popup = PopupScout.popup(buttons: buttons, lines: lines, recent: recent, screen: screen) else {
             return Result(popup: nil, picture: nil, locked: locked)
         }
+        if !popup.titleRect.isNull { popup.titleSignature = signature(of: popup.titleRect.integral, in: image, origin: origin) }
         return Result(popup: popup, picture: copy(of: popup.region, in: image, origin: origin), locked: locked)
+    }
+
+    /// The lines of text in an image of part of the framebuffer at `origin`, in framebuffer
+    /// pixels. nil if recognition failed.
+    static func lines(in image: CGImage, origin: CGPoint) -> [PopupScout.Line]? {
+        guard let results = recognize(image) else { return nil }
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        return results.compactMap { observation in
+            guard let text = observation.topCandidates(1).first?.string else { return nil }
+            let box = observation.boundingBox
+            return .init(text: text, rect: CGRect(x: origin.x + box.minX * w, y: origin.y + (1 - box.maxY) * h,
+                                                  width: box.width * w, height: box.height * h))
+        }
+    }
+
+    private static func recognize(_ image: CGImage) -> [VNRecognizedTextObservation]? {
+        // Big areas (a whole 5K screen) are read at half size: dialog text stays legible.
+        let factor: CGFloat = image.width * image.height > 6_000_000 ? 0.5 : 1
+        let source = factor < 1 ? scaled(image, by: factor) ?? image : image
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        let handler = VNImageRequestHandler(cgImage: source, options: [:])
+        guard (try? handler.perform([request])) != nil else { return nil }
+        return request.results
     }
 
     /// A hash of the pixels in `rect` (framebuffer pixels), from an image of the framebuffer at

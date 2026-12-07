@@ -125,7 +125,10 @@ struct SessionScreen: View {
             }
             .animation(.spring(duration: 0.45, bounce: 0.15), value: laptopFold == nil)
             .overlay { PasteBeamOverlay() }
-            .overlay { FloatingChrome(session: session, coordinator: coordinator, barCollapsed: $barCollapsed) }
+            .overlay {
+                FloatingChrome(session: session, coordinator: coordinator, barCollapsed: $barCollapsed,
+                               bottomInset: laptopFold == nil && !barCollapsed ? barHeight : 0)
+            }
             .overlay(alignment: .bottom) {
                 // Laptop pose: the text box floats on the keyboard's top edge, or above the key
                 // strip in keyboard mode (keyboard avoidance is off in laptop pose, so it's placed
@@ -575,8 +578,10 @@ private struct PopupCard: View {
         .accessibilityLabel("Pop-up on the Mac")
         .sensoryFeedback(.impact(weight: .light), trigger: popup.buttons.map(\.label))
         .sensoryFeedback(.warning, trigger: session.popupNote) { _, new in
-            if case .passwordRefused = new { return true }
-            return new == .stillOpen
+            switch new {
+            case .passwordRefused, .stillOpen: true
+            default: false
+            }
         }
         .onAppear { announce() }
         .onChange(of: popup.buttons.map(\.label)) { _, _ in announce() }
@@ -620,14 +625,25 @@ private struct PopupCard: View {
                     HStack(spacing: 8) { chips(fill: false) }
                     VStack(spacing: 8) { chips(fill: true) }
                 }
-                if session.popupNote == .stillOpen, let defaultButton {
-                    Button {
-                        session.pressReturnForPopup()
-                    } label: {
-                        Label("Press Return · \(defaultButton.label)", systemImage: "return").frame(maxWidth: .infinity)
+                // A key instead of the ignored click, only where that key presses the same button.
+                if case .stillOpen(let clicked, let wasDefault) = session.popupNote {
+                    if wasDefault, let defaultButton {
+                        Button {
+                            session.pressReturnForPopup()
+                        } label: {
+                            Label("Press Return · \(defaultButton.label)", systemImage: "return").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glass)
+                        .accessibilityHint("Presses \(defaultButton.label), the highlighted button, with the keyboard instead")
+                    } else if PopupScout.isCancelLike(clicked) {
+                        Button {
+                            session.pressEscapeForPopup()
+                        } label: {
+                            Label("Press Esc · \(clicked)", systemImage: "escape").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glass)
+                        .accessibilityHint("Presses Escape, which answers \(clicked) in most Mac dialogs")
                     }
-                    .buttonStyle(.glass)
-                    .accessibilityHint("Presses \(defaultButton.label), the highlighted button, with the keyboard instead")
                 }
             }
             .controlSize(.large)
@@ -639,15 +655,22 @@ private struct PopupCard: View {
     /// not again once the Mac refused it.
     @ViewBuilder private var passwordRow: some View {
         let savedRefused = session.popupNote == .passwordRefused(saved: true)
-        if popup.asksForMacPassword, coordinator.canTypeSavedPassword, !savedRefused {
+        if session.popupNote == .passwordTyped {
+            // Typed once: a second tap would add it to the field again.
+            Label("Typed", systemImage: "checkmark")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .accessibilityLabel("Password typed into the dialog")
+        } else if popup.asksForMacPassword, coordinator.canTypeSavedPassword, !savedRefused {
             HStack(spacing: 8) {
                 Button {
                     Task { await coordinator.typeSavedPassword(into: .dialog(popup)) }
                 } label: {
-                    Label("Type Mac password", systemImage: "faceid").frame(maxWidth: .infinity)
+                    Label("Type Mac password", systemImage: coordinator.ownerCheck.symbol).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
-                .accessibilityHint("After Face ID, types this Mac's saved password into the dialog. It isn't sent until you tap its button.")
+                .accessibilityHint("After \(coordinator.ownerCheck.name), types this Mac's saved password into the dialog. It isn't sent until you tap its button.")
                 Button("Type it myself", systemImage: "keyboard") { session.requestPasswordEntry() }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
@@ -683,9 +706,20 @@ private struct PopupCard: View {
 
     private var detail: String? {
         switch session.popupNote {
-        case .stillOpen: "Some Mac dialogs ignore remote clicks. Try Return; if it stays open, it needs someone at the Mac."
-        case .passwordRefused(saved: true): "The saved password didn't work. Type it yourself, then update it in Edit Mac."
-        case .passwordRefused(saved: false): "It may have been wrong or empty, or the Mac is asking a second time. Hidden typing is open; check Caps Lock."
+        case .stillOpen(let clicked, let wasDefault):
+            if wasDefault && defaultButton != nil {
+                "Some Mac dialogs ignore remote clicks. Try Return; if it stays open, it needs someone at the Mac."
+            } else if PopupScout.isCancelLike(clicked) {
+                "Some Mac dialogs ignore remote clicks. Try Esc; if it stays open, it needs someone at the Mac."
+            } else {
+                "Some Mac dialogs ignore remote clicks. If it stays open, it needs someone at the Mac."
+            }
+        case .passwordRefused(saved: true) where session.signedInWithSavedPassword:
+            "The saved password signs in to this Mac, so this pop-up may want a different one: an administrator's, or an older keychain password. Type it yourself."
+        case .passwordRefused(saved: true):
+            "The saved password didn't work here. Type it yourself; if it's out of date, update it in Edit Mac."
+        case .passwordRefused(saved: false):
+            "It may have been wrong or empty, or the Mac is asking a second time. Hidden typing is open; check Caps Lock and the Mac's keyboard layout."
         case .passwordTyped:
             if let defaultButton { "Now tap \(defaultButton.label) to send it." } else { "Now tap the button that continues." }
         case nil: nil
@@ -712,7 +746,8 @@ private struct PopupCard: View {
     }
 }
 
-/// The Mac is locked: its password, typed with Face ID, then Return.
+/// The Mac is locked: its password, typed with Face ID, then Return, then a look to see
+/// whether it unlocked.
 private struct LockCard: View {
     let session: VNCSession
     let coordinator: SessionCoordinator
@@ -720,8 +755,7 @@ private struct LockCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Label(session.lockPasswordTyped ? "Password typed" : "Mac is locked",
-                      systemImage: session.lockPasswordTyped ? "checkmark.circle" : "lock.fill")
+                Label(headline, systemImage: symbol)
                     .font(.footnote.weight(.semibold))
                 Spacer(minLength: 4)
                 Button("Hide", systemImage: "xmark") { withAnimation(.snappy) { session.closeLockCard() } }
@@ -732,34 +766,46 @@ private struct LockCard: View {
                     .contentShape(.rect)
             }
             .padding(.vertical, -6)
+            if let detail {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Group {
-                if session.lockPasswordTyped {
+                switch session.lockNote {
+                case .typed:
                     Button {
                         session.pressReturnOnLockScreen()
                     } label: {
                         Label("Press Return to unlock", systemImage: "return").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glassProminent)
-                } else if coordinator.canTypeSavedPassword {
+                case .unlocking:
                     HStack(spacing: 8) {
-                        Button {
-                            Task { await coordinator.typeSavedPassword(into: .lockScreen) }
-                        } label: {
-                            Label("Type Mac password", systemImage: "faceid").frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.glass)
-                        .accessibilityHint("After Face ID, types this Mac's saved password on its lock screen. Return is up to you.")
-                        Button("Type it myself", systemImage: "keyboard") { session.requestPasswordEntry() }
-                            .labelStyle(.iconOnly)
+                        ProgressView()
+                        Text("Checking the Mac's screen…").font(.subheadline)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                case .refused(saved: true):
+                    typeMyselfButton
+                case nil, .refused(saved: false):
+                    if coordinator.canTypeSavedPassword {
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await coordinator.typeSavedPassword(into: .lockScreen) }
+                            } label: {
+                                Label("Type Mac password", systemImage: coordinator.ownerCheck.symbol).frame(maxWidth: .infinity)
+                            }
                             .buttonStyle(.glass)
+                            .accessibilityHint("After \(coordinator.ownerCheck.name), types this Mac's saved password on its lock screen. Return is up to you.")
+                            Button("Type it myself", systemImage: "keyboard") { typeMyself() }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.glass)
+                        }
+                    } else {
+                        typeMyselfButton
                     }
-                } else {
-                    Button {
-                        session.requestPasswordEntry()
-                    } label: {
-                        Label("Type password", systemImage: "key.fill").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glass)
                 }
             }
             .controlSize(.large)
@@ -769,35 +815,98 @@ private struct LockCard: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 22))
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .accessibilityElement(children: .contain)
+        .sensoryFeedback(.warning, trigger: session.lockNote) { _, new in
+            if case .refused = new { true } else { false }
+        }
         .onAppear { AccessibilityNotification.Announcement("The Mac is locked").post() }
+        .onChange(of: session.lockNote) { _, note in
+            if note != nil { AccessibilityNotification.Announcement(headline).post() }
+        }
+    }
+
+    private var typeMyselfButton: some View {
+        Button {
+            typeMyself()
+        } label: {
+            Label("Type password", systemImage: "key.fill").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glass)
+        .accessibilityHint("Opens hidden typing for the password")
+    }
+
+    /// Wakes a sleeping display first: its first key would otherwise be lost.
+    private func typeMyself() {
+        if !session.canSendInput { session.requestControl() }
+        session.wakeForTyping()
+        session.requestPasswordEntry()
+    }
+
+    private var headline: String {
+        switch session.lockNote {
+        case .typed: "Password typed"
+        case .unlocking: "Unlocking…"
+        case .refused: "Still locked: not accepted"
+        case nil: "Mac is locked"
+        }
+    }
+
+    private var symbol: String {
+        switch session.lockNote {
+        case .typed: "checkmark.circle"
+        case .unlocking: "lock.rotation"
+        case .refused: "exclamationmark.circle"
+        case nil: "lock.fill"
+        }
+    }
+
+    private var detail: String? {
+        switch session.lockNote {
+        case .refused(saved: true):
+            "The saved password wasn't accepted. Type it yourself, and if it's out of date, update it in Edit Mac."
+        case .refused(saved: false):
+            "Check Caps Lock and the Mac's keyboard layout, then try again."
+        default: nil
+        }
     }
 }
 
-/// A short note under the Control switch: a clicked dialog went away, the saved password was
-/// typed (with Return to send it), Spotlight didn't open…
+/// The pop-up card or lock card was hidden; what it was for may still be on the Mac.
+private struct HiddenCardPill: View {
+    let text: String
+    let show: () -> Void
+
+    var body: some View {
+        Button(action: show) {
+            HStack(spacing: 6) {
+                Text(text)
+                Text("Show").foregroundStyle(.tint)
+            }
+            .font(.footnote.weight(.semibold))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 36)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .accessibilityLabel("\(text). Show")
+    }
+}
+
+/// A short note under the Control switch: a clicked dialog went away, the Mac unlocked,
+/// Spotlight didn't open…
 private struct ToastView: View {
-    let session: VNCSession
     let toast: VNCSession.Toast
 
     var body: some View {
-        HStack(spacing: 10) {
-            Label(toast.text, systemImage: toast.symbol)
-                .font(.subheadline.weight(.semibold))
-            if toast.offersReturn {
-                Button {
-                    session.pressReturnAfterTyping()
-                } label: {
-                    Label("Press Return", systemImage: "return")
-                }
-                .buttonStyle(.glassProminent)
-                .controlSize(.small)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, toast.offersReturn ? 6 : 0)
-        .frame(minHeight: 36)
-        .glassEffect(.regular, in: .capsule)
-        .onAppear { AccessibilityNotification.Announcement(toast.text).post() }
+        Label(toast.text, systemImage: toast.symbol)
+            .font(.subheadline.weight(.semibold))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(minHeight: 36)
+            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .onAppear { AccessibilityNotification.Announcement(toast.text).post() }
     }
 }
 
@@ -901,6 +1010,8 @@ private struct FloatingChrome: View {
     let session: VNCSession
     let coordinator: SessionCoordinator
     @Binding var barCollapsed: Bool
+    /// The key bar's height: the cards keep clear of it.
+    var bottomInset: CGFloat = 0
     @State private var clear: CGRect?
     /// A new value each time input is kept from the Mac; shows the notice for a few seconds.
     @State private var noticeID: UUID?
@@ -913,7 +1024,8 @@ private struct FloatingChrome: View {
     var body: some View {
         GeometryReader { proxy in
             let full = CGRect(origin: .zero, size: proxy.size)
-            let region = clear ?? full
+            let side = clear ?? full
+            let region = CGRect(x: side.minX, y: side.minY, width: side.width, height: max(side.height - bottomInset, 0))
             ZStack(alignment: .topLeading) {
                 status
                     .position(x: region.midX, y: region.midY)
@@ -943,15 +1055,23 @@ private struct FloatingChrome: View {
                             LockCard(session: session, coordinator: coordinator)
                                 .frame(maxWidth: min(360, cardWidth), alignment: .leading)
                                 .transition(.move(edge: .top).combined(with: .opacity))
-                        }
-                        if let toast = session.toast {
-                            ToastView(session: session, toast: toast)
-                                .transition(.scale.combined(with: .opacity))
+                        } else if session.dismissedPopup != nil {
+                            HiddenCardPill(text: "Pop-up hidden") { withAnimation(.snappy) { session.unhidePopup() } }
+                                .transition(.opacity)
+                        } else if session.lockCardClosed {
+                            HiddenCardPill(text: "Lock screen hidden") { withAnimation(.snappy) { session.showLockCard() } }
+                                .transition(.opacity)
                         }
                         if session.dictation.state != .off {
                             DictationBar(session: session)
-                                .frame(maxWidth: min(420, max(region.width - 24, 0)), alignment: .leading)
+                                .frame(maxWidth: cardWidth, alignment: .leading)
                                 .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+                        // Below the dictation bar, so its Stop button doesn't move when a note comes.
+                        if let toast = session.toast {
+                            ToastView(toast: toast)
+                                .frame(maxWidth: cardWidth, alignment: .leading)
+                                .transition(.scale.combined(with: .opacity))
                         }
                         if noticeShown {
                             BlockedInputNotice(session: session)
@@ -960,6 +1080,8 @@ private struct FloatingChrome: View {
                     }
                     .animation(.snappy, value: session.popup)
                     .animation(.snappy, value: session.macLocked)
+                    .animation(.snappy, value: session.dismissedPopup == nil)
+                    .animation(.snappy, value: session.lockCardClosed)
                     .animation(.snappy, value: session.toast)
                     .animation(.snappy, value: session.dictation.state)
                     .padding([.top, .leading], 12)
@@ -999,7 +1121,7 @@ private struct FloatingChrome: View {
         .sensoryFeedback(.warning, trigger: noticeID)
         .task(id: session.toast?.id) {
             guard let toast = session.toast else { return }
-            try? await Task.sleep(for: .seconds(toast.offersReturn ? 8 : 2.5))
+            try? await Task.sleep(for: .seconds(toast.seconds))
             guard !Task.isCancelled else { return }
             session.dismissToast(toast)
         }

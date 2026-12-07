@@ -1,3 +1,4 @@
+import Foundation
 @preconcurrency import RoyalVNCKit
 
 /// Text → X11 keysyms. (RoyalVNCKit's own helper is internal and drops newlines.)
@@ -58,5 +59,16 @@ enum SpotlightText {
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\t", with: " ")
             .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Spotlight is showing `name`: some line read near its field has it, ignoring case,
+    /// accents, spaces and punctuation (text recognition doesn't always keep those).
+    static func shows(_ name: String, in lines: [String]) -> Bool {
+        func key(_ s: String) -> String {
+            String(s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                .unicodeScalars.filter(CharacterSet.alphanumerics.contains).map(Character.init))
+        }
+        let wanted = key(name)
+        return !wanted.isEmpty && lines.contains { key($0).contains(wanted) }
     }
 }

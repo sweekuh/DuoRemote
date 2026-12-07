@@ -32,9 +32,12 @@ final class LiveDictation {
     @ObservationIgnored private var finishingTypes = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
-    /// - Parameter type: types one phrase on the Mac. False (observing, a pop-up, disconnected)
-    ///   ends dictation without typing more.
-    func start(typing type: @escaping (String) -> Bool) {
+    /// - Parameters:
+    ///   - clear: looks at the Mac's screen before each phrase. False (a pop-up appeared) ends
+    ///     dictation without typing more.
+    ///   - type: types one phrase on the Mac. False (observing, a pop-up, disconnected) ends
+    ///     dictation without typing more.
+    func start(checking clear: @escaping () async -> Bool, typing type: @escaping (String) -> Bool) {
         guard !isOn else { return }
         run?.cancel()
         generation += 1
@@ -42,7 +45,7 @@ final class LiveDictation {
         hearing = ""
         lastTyped = nil
         let current = generation
-        run = Task { await listen(typing: type, generation: current) }
+        run = Task { await listen(checking: clear, typing: type, generation: current) }
     }
 
     /// Stops listening. What was already said is still typed once it's final.
@@ -78,7 +81,8 @@ final class LiveDictation {
         }
     }
 
-    private func listen(typing type: @escaping (String) -> Bool, generation current: Int) async {
+    private func listen(checking clear: @escaping () async -> Bool, typing type: @escaping (String) -> Bool,
+                        generation current: Int) async {
         func live() -> Bool { generation == current }
         guard await AVAudioApplication.requestRecordPermission() else {
             if live() { fail("Turn on the microphone for \(AppInfo.name) in Settings to dictate.") }
@@ -103,8 +107,7 @@ final class LiveDictation {
             }
             let analyzer = SpeechAnalyzer(modules: [transcriber])
             try await analyzer.prepareToAnalyze(in: format)
-            // The audio session can block for a moment: not on the main actor.
-            try await Task.detached(priority: .userInitiated) { try Microphone.activate() }.value
+            try await Microphone.activate()
             guard live(), state == .starting else {
                 if !isOn { Microphone.deactivate() }
                 return
@@ -131,6 +134,9 @@ final class LiveDictation {
                 guard isOn || finishingTypes else { break }
                 let phrase = DictationText.phrase(text, after: lastTyped)
                 guard !phrase.isEmpty else { continue }
+                guard await clear() else { cancel(); break }
+                // Cancelled while the screen was read: nothing more.
+                guard live(), isOn || finishingTypes else { break }
                 guard type(phrase) else { cancel(); break }
                 lastTyped = phrase.last
             }
@@ -170,7 +176,7 @@ final class LiveDictation {
         engine = nil
         input?.finish()
         input = nil
-        Task.detached(priority: .utility) { Microphone.deactivate() }
+        Microphone.deactivate()
     }
 }
 
@@ -193,14 +199,25 @@ enum DictationText {
 nonisolated private enum Microphone {
     struct Unavailable: Error {}
 
-    static func activate() throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-        try session.setActive(true, options: .notifyOthersOnDeactivation)
+    /// The audio session can block for a moment, so it's switched on and off here, never on the
+    /// main actor, one at a time and in order: a Stop's switch-off can't land after the next
+    /// Start's switch-on.
+    private static let queue = DispatchQueue(label: "Microphone", qos: .userInitiated)
+
+    static func activate() async throws {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+            queue.async {
+                done.resume(with: Result {
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+                    try session.setActive(true, options: .notifyOthersOnDeactivation)
+                })
+            }
+        }
     }
 
     static func deactivate() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        queue.async { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
     }
 
     static func start(_ engine: AVAudioEngine, into format: AVAudioFormat,

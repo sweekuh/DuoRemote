@@ -152,7 +152,8 @@ struct CredentialSheet: View {
         }
         target.username = username
         coordinator.credentialPrompt = nil
-        coordinator.connect(target, username: username, password: password, approvedAddress: outsideAddress)
+        coordinator.connect(target, username: username, password: password, approvedAddress: outsideAddress,
+                            remembered: remember)
     }
 }
 

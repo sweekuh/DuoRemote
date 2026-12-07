@@ -25,11 +25,20 @@ struct KeyBar<Accessory: View>: View {
             if width > 0 && width < twoRowWidth {
                 VStack(spacing: 4) {
                     keys
-                    HStack(spacing: 8) {
-                        Spacer(minLength: 0)
-                        controls
+                    // On the narrowest phones the controls scroll rather than run off the edge.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Spacer(minLength: 0)
+                            controls
+                        }
+                        .padding(.horizontal, 8)
+                        ScrollView(.horizontal) {
+                            controls.padding(.horizontal, 8)
+                        }
+                        .scrollIndicators(.hidden)
+                        .defaultScrollAnchor(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(.horizontal, 8)
                 }
                 .padding(.vertical, 4)
             } else {
