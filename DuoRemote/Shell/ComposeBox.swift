@@ -134,8 +134,9 @@ struct ComposeBox: View {
 
 /// Hidden entry on a UIKit field that applies every edit itself. A plain secure field empties
 /// itself on the first keystroke after it regains focus (after Show/Hide, a fold, another app),
-/// which would wipe a half-typed password. No autocorrect, prediction, smart punctuation or
-/// Passwords autofill: nothing typed here is learned or suggested later.
+/// which would wipe a half-typed password. It offers iOS Passwords (the key above the keyboard),
+/// so the Mac's password is one tap, without leaving the app and the session. No autocorrect,
+/// prediction or smart punctuation: nothing typed here is learned.
 private struct HiddenField: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
@@ -145,7 +146,7 @@ private struct HiddenField: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextField {
         let field = UITextField()
         field.isSecureTextEntry = true
-        field.textContentType = nil
+        field.textContentType = .password
         field.autocapitalizationType = .none
         field.autocorrectionType = .no
         field.spellCheckingType = .no
@@ -158,6 +159,8 @@ private struct HiddenField: UIViewRepresentable {
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.delegate = context.coordinator
+        // Passwords AutoFill may set the text without asking the delegate.
+        field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
         return field
     }
 
@@ -185,6 +188,11 @@ private struct HiddenField: UIViewRepresentable {
             field.text = new
             parent.text = new
             return false
+        }
+
+        @objc func changed(_ field: UITextField) {
+            let new = field.text ?? ""
+            if parent.text != new { parent.text = new }
         }
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {

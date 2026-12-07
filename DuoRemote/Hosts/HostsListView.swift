@@ -615,13 +615,13 @@ struct HostEditor: View {
                 }
                 Section {
                     TextField("Account name", text: $username)
-                        .textContentType(nil)   // not a website login: keep iOS Passwords from offering to save/update it
+                        .textContentType(.username)   // fillable from iOS Passwords
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Toggle(CredentialText.rememberLabel(AppInfo.device), isOn: rememberBinding)
                     if remember {
                         SecureField("Password", text: $password)
-                            .textContentType(nil)
+                            .textContentType(.password)
                     }
                     if let credentialError { ErrorText(credentialError) }
                 } header: {
