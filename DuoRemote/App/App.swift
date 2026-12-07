@@ -4,7 +4,14 @@ import UIKit
 @main
 struct DuoRemoteApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var coordinator = SessionCoordinator(store: HostStore())
+    @State private var coordinator = SessionCoordinator(store: Self.makeStore())
+
+    private static func makeStore() -> HostStore {
+        #if DEBUG
+        if let demo = DemoState.store() { return demo }
+        #endif
+        return HostStore()
+    }
 
     init() {
         Diagnostics.shared.start()
@@ -35,6 +42,7 @@ struct DuoRemoteApp: App {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         if args.contains("-demoSession") { coordinator.openDemo() }
+        DemoState.current?.apply(to: coordinator)
         if let i = args.firstIndex(of: "-vncSmoke"), i + 1 < args.count {
             VNCSmokeTest.run(host: args[i + 1])
         }

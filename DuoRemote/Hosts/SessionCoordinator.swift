@@ -322,3 +322,17 @@ final class SessionCoordinator {
         updateIdleTimer()
     }
 }
+
+#if DEBUG
+extension SessionCoordinator {
+    /// Design-review screenshots (see DemoState): the sign-in sheet as it appears for real.
+    func demoPrompt(_ host: Host, outsideAddress: String? = nil, refusedUsername: String? = nil) {
+        prompt(host, outsideAddress: outsideAddress, refusedUsername: refusedUsername, refused: refusedUsername != nil)
+    }
+
+    /// A failure screen for a made-up Mac; nothing is sent.
+    func demoFailure(_ failure: VNCSession.Failure, on host: Host) {
+        begin(host, credentials: nil, address: nil, blocked: failure)
+    }
+}
+#endif

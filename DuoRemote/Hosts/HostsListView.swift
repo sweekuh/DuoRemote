@@ -87,7 +87,12 @@ struct HostsListView: View {
             .sheet(isPresented: $showWelcome, onDismiss: { hasSeenWelcome = true }) {
                 WelcomeSheet { showWelcome = false }
             }
-            .onAppear { if !hasSeenWelcome { showWelcome = true } }
+            .onAppear {
+                if !hasSeenWelcome { showWelcome = true }
+                #if DEBUG
+                if DemoState.current == .addMac { editor = .new }
+                #endif
+            }
             .confirmationDialog(
                 "Delete this Mac?",
                 isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
