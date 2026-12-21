@@ -177,7 +177,7 @@ nonisolated enum LiveMicAudioPolicy {
 /// Attempt-scoped metadata only; never audio, endpoints, or remote error text.
 nonisolated struct LiveMicLifecycle {
     enum State: Equatable {
-        case off, connecting, live, failed(String)
+        case off, connecting, live, muted, failed(String)
     }
 
     private(set) var state: State = .off
@@ -230,7 +230,7 @@ nonisolated struct LiveMicLifecycle {
             case .networkError: detail = "The microphone link reported a network error."
             case .unknown: detail = "The cause is unknown."
             }
-            return "Live Mic stopped. " + detail + " Tap Live Mic to start again."
+            return "Live Mic stopped. " + detail + " Open Voice to start again."
         }
     }
 
@@ -272,10 +272,12 @@ nonisolated struct LiveMicLifecycle {
     private var lifecycle = LiveMicLifecycle()
     var state: State { lifecycle.state }
     var isOn: Bool { lifecycle.isOn }
+    var hasSession: Bool { isOn || state == .muted }
+    private(set) var intentGeneration = 0
     var lastStopReason: StopReason? { lifecycle.lastStopReason }
     private var stopNoticeDismissed = false
     var stopNotice: String? {
-        guard !isOn, !stopNoticeDismissed else { return nil }
+        guard !hasSession, !stopNoticeDismissed else { return nil }
         if let notice = lastStopReason?.notice { return notice }
         if case let .failed(message) = state { return message }
         return nil
@@ -321,13 +323,24 @@ nonisolated struct LiveMicLifecycle {
 
     func stop() { stop(reason: .explicitStop) }
 
-    func stop(reason: StopReason) { end(.off, reason: reason) }
+    func stop(reason: StopReason) {
+        intentGeneration += 1
+        end(.off, reason: reason)
+    }
+
+    func mute() {
+        guard state == .live else { return }
+        intentGeneration += 1
+        end(.muted, reason: .explicitStop)
+    }
 
     func dismissStopNotice() {
         guard !isOn else { return }
         stop()
         stopNoticeDismissed = true
     }
+
+    func preparePermissionForExplicitStart() async -> Bool { await recordingPermission() }
 
     private func recordingPermission() async -> Bool {
         #if DEBUG

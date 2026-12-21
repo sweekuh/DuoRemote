@@ -114,6 +114,11 @@ final class VNCSession {
     /// Typing on the Mac as you speak.
     let dictation = LiveDictation()
     let liveMic = LiveMicrophone()
+    var voicePreparation = VoicePreparation()
+    var voiceStartGeneration: Int?
+    var voicePermissionGeneration: Int?
+    var voiceStartPending: Bool { voiceStartGeneration == liveMic.intentGeneration }
+    var voicePermissionPending: Bool { voicePermissionGeneration == liveMic.intentGeneration }
     var skydiveShortcutOnAuthenticatedTailnet = false
     @ObservationIgnored private var skydiveRequestGeneration = 0
     /// Read live, so the Settings switch applies to a session that's already open.
@@ -501,7 +506,11 @@ final class VNCSession {
 
     /// Starts or stops typing on the Mac as you speak. Starting it takes control.
     func toggleDictation() {
-        liveMic.stop(reason: .dictationStarted)
+        guard !liveMic.hasSession && !voiceStartPending && !voicePermissionPending else {
+            showToast("Stop Live Mic before using Dictate.", symbol: "mic.slash")
+            return
+        }
+        cancelVoicePreparation()
         if dictation.isOn { dictation.stop(); return }
         guard popup == nil, !macLocked, lockCardClosed || dismissedPopup != nil else { startDictation(); return }
         // A card was hidden: look whether what it was for is still there first.
@@ -581,9 +590,19 @@ final class VNCSession {
         pendingMove = false
     }
 
+    func cancelVoicePreparation() {
+        skydiveRequestGeneration += 1
+        voicePreparation.cancel()
+    }
+
+    func stopLiveMic() {
+        cancelVoicePreparation()
+        liveMic.stop()
+    }
+
     /// Drops everything in flight, latched modifiers included.
     func invalidatePendingInput() {
-        skydiveRequestGeneration += 1
+        cancelVoicePreparation()
         dropPointerInput()
         modifiers.reset()
     }
@@ -1512,4 +1531,25 @@ private extension VNCConnection {
 enum SkydiveShortcut {
     static let launcherModifiers: [VNCKeyCode] = [.control]
     static let launcherKey: VNCKeyCode = .space
+}
+
+
+nonisolated struct VoicePreparation {
+    enum Stage { case idle, opening, ready }
+    private(set) var stage: Stage = .idle
+    private(set) var generation = 0
+
+    mutating func begin() -> Int? {
+        guard stage == .idle else { return nil }
+        generation += 1
+        stage = .opening
+        return generation
+    }
+
+    mutating func finish(_ ticket: Int, opened: Bool) {
+        guard generation == ticket, stage == .opening else { return }
+        stage = opened ? .ready : .idle
+    }
+
+    mutating func cancel() { generation += 1; stage = .idle }
 }

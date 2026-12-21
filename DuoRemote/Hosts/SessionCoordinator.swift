@@ -31,6 +31,7 @@ final class SessionCoordinator {
     /// Non-nil → the shell presents `CredentialSheet` for this host.
     var credentialPrompt: Host?
     var liveMicSetupHost: Host?
+    @ObservationIgnored private var liveMicRequests: [UUID: Int] = [:]
     /// Set with `credentialPrompt` when the Mac isn't reached through Tailscale: the address it
     /// resolved to, so the sheet can warn before a password is sent there.
     private(set) var outsideTailscaleAddress: String?
@@ -171,7 +172,9 @@ final class SessionCoordinator {
     }
 
     func hasLiveMicLink(for hostID: UUID) async -> Bool {
-        ((try? await store.keychain.get(key: LiveMicDestination.key(for: hostID))) ?? nil) != nil
+        guard let encoded = (try? await store.keychain.get(key: LiveMicDestination.key(for: hostID))) ?? nil,
+              let saved = try? JSONDecoder().decode(LiveMicDestination.self, from: Data(encoded.utf8)) else { return false }
+        return LiveMicDestination(address: saved.endpoint.absoluteString, token: saved.token) != nil
     }
 
     func setLiveMicLink(_ link: LiveMicDestination, for hostID: UUID) async -> Bool {
@@ -197,19 +200,25 @@ final class SessionCoordinator {
         } catch { return false }
     }
 
-    func startLiveMic(for session: VNCSession, hostID: UUID, openingSkydive: Bool = false) async -> Bool {
+    func startLiveMic(for session: VNCSession, hostID: UUID) async -> Bool {
+        let intent = session.liveMic.intentGeneration
+        guard liveMicAllowed(for: session, hostID: hostID),
+              liveMicRequests[hostID] != intent, !session.liveMic.isOn else { return false }
+        liveMicRequests[hostID] = intent
+        session.voiceStartGeneration = intent
+        defer {
+            if liveMicRequests[hostID] == intent { liveMicRequests[hostID] = nil }
+            if session.voiceStartGeneration == intent { session.voiceStartGeneration = nil }
+        }
         guard liveMicAllowed(for: session, hostID: hostID),
               let checkedAddress = activeCheckedAddress,
               let encoded = (try? await store.keychain.get(key: LiveMicDestination.key(for: hostID))) ?? nil,
               let saved = try? JSONDecoder().decode(LiveMicDestination.self, from: Data(encoded.utf8)),
               let link = LiveMicDestination(address: saved.endpoint.absoluteString, token: saved.token),
               let name = link.endpoint.host,
-              liveMicAllowed(for: session, hostID: hostID), activeCheckedAddress == checkedAddress else { return false }
-        if openingSkydive {
-            guard await session.openSkydiveForLiveMic(),
-                  liveMicAllowed(for: session, hostID: hostID), activeCheckedAddress == checkedAddress,
-                  session.typingBlockedReason == nil, !session.liveMic.isOn else { return false }
-        }
+              liveMicAllowed(for: session, hostID: hostID), activeCheckedAddress == checkedAddress,
+              session.liveMic.intentGeneration == intent else { return false }
+        guard session.liveMic.intentGeneration == intent else { return false }
         session.liveMic.start(destination: link) { [weak self, weak session] in
             guard let self, let session, self.liveMicAllowed(for: session, hostID: hostID) else { return false }
             let route = await Tailnet.route(to: name, port: UInt16(link.endpoint.port ?? 443))
@@ -491,6 +500,7 @@ final class SessionCoordinator {
         switch newPhase {
         case .background:
             active?.liveMic.stop(reason: .appBackgrounded)
+            active?.cancelVoicePreparation()
             retryTask?.cancel()
             retryTask = nil
             guard let session = active, !session.isDemo, let host = activeHost else { break }
@@ -505,7 +515,10 @@ final class SessionCoordinator {
                 break
             }
         case .inactive:
-            if active?.liveMic.state == .live { active?.liveMic.stop(reason: .appInactive) }
+            if let active, !active.voicePermissionPending {
+                if active.liveMic.hasSession || active.voiceStartPending { active.liveMic.stop(reason: .appInactive) }
+                active.cancelVoicePreparation()
+            }
         case .active:
             if let host = resumeHost {
                 resumeHost = nil

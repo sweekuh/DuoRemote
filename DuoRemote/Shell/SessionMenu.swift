@@ -26,15 +26,6 @@ struct SessionMenu: View {
                 Button("Open an app…", systemImage: "magnifyingglass") { showOpenApp = true }
                 Button("Lock the Mac", systemImage: "lock") { session.lockMac() }
             }
-            if !session.isDemo {
-                Section {
-                    if session.liveMic.isOn {
-                        Button("Stop Live Mic", systemImage: "mic.slash", role: .destructive) { session.liveMic.stop() }
-                    } else {
-                        Button("Live Mic…", systemImage: "waveform") { coordinator.liveMicSetupHost = coordinator.activeHost }
-                    }
-                }
-            }
             Picker("When I touch the screen", selection: $session.inputMode) {
                 Label("Move the pointer", systemImage: "rectangle.and.hand.point.up.left").tag(InputMode.trackpad)
                 Label("Click where I touch", systemImage: "hand.tap").tag(InputMode.direct)
@@ -220,79 +211,6 @@ struct OpenAppSheet: View {
 }
 
 
-/// Direct entry in the shared session chrome, without needing to open the session menu.
-struct LiveMicControl: View {
-    let session: VNCSession
-    let coordinator: SessionCoordinator
-
-    private var title: String {
-        switch session.liveMic.state {
-        case .off, .failed: "Live Mic"
-        case .connecting: "Live Mic: Connecting"
-        case .live: "Live Mic: Stop"
-        }
-    }
-
-    var body: some View {
-        Button {
-            if session.liveMic.isOn { session.liveMic.stop() } else { coordinator.liveMicSetupHost = coordinator.activeHost }
-        } label: {
-            Label(title, systemImage: session.liveMic.isOn ? "mic.fill" : "waveform")
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 44)
-                .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(session.liveMic.state == .live ? Color.red : Color.primary)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .accessibilityIdentifier("liveMicControl")
-        .accessibilityHint(session.liveMic.isOn ? "Stops sending live audio." : "Opens live audio receiver setup for this Mac.")
-        #if DEBUG
-        .onAppear {
-            if session.isDemo && ProcessInfo.processInfo.arguments.contains("-qaLiveMicSetup") { coordinator.liveMicSetupHost = coordinator.activeHost }
-        }
-        #endif
-    }
-}
-
-/// A deliberate voice action. The Mac launcher and audio transport are independent.
-struct SkydiveLiveMicControl: View {
-    let session: VNCSession
-    let coordinator: SessionCoordinator
-    @State private var busy = false
-
-    var body: some View {
-        Button {
-            guard let host = coordinator.activeHost, !busy else { return }
-            busy = true
-            Task {
-                defer { busy = false }
-                let started = await coordinator.startLiveMic(for: session, hostID: host.id, openingSkydive: true)
-                if !started {
-                    session.showToast("Skydive Live Mic couldn’t start. Set up the receiver under Live Mic and check Control.", symbol: "waveform")
-                }
-            }
-        } label: {
-            Label("Skydive + Live Mic", systemImage: "waveform")
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 44)
-                .contentShape(.capsule)
-        }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .accessibilityIdentifier("skydiveLiveMicControl")
-        .accessibilityHint("Opens the Mac’s Skydive shortcut and starts forwarding live audio. Choose Voice in Skydive.")
-        .disabled(busy || !session.skydiveShortcutOnAuthenticatedTailnet || !session.canSendInput
-                  || session.typingBlockedReason != nil || session.liveMic.isOn || session.dictation.isOn)
-    }
-}
-
 /// Setup belongs to the saved Mac, not to the screen-sharing session.
 struct LiveMicSheet: View {
     let coordinator: SessionCoordinator
@@ -316,11 +234,6 @@ struct LiveMicSheet: View {
     }
 
     private var link: LiveMicDestination? { LiveMicDestination(address: endpoint, token: token) }
-    private var controlSession: VNCSession? {
-        guard let session = coordinator.active, coordinator.liveMicAllowed(for: session, hostID: host.id) else { return nil }
-        return session
-    }
-
     var body: some View {
         NavigationStack {
             Form {
@@ -328,20 +241,8 @@ struct LiveMicSheet: View {
                     ProgressView("Checking saved receiver…")
                 } else if saved {
                     Section("Receiver saved") {
-                        Label("Ready for \(host.name)", systemImage: "checkmark.circle")
-                        if let session = controlSession {
-                            Button("Start Live Mic", systemImage: "mic.fill") {
-                                busy = true
-                                Task {
-                                    let started = await coordinator.startLiveMic(for: session, hostID: host.id)
-                                    busy = false
-                                    if started { dismiss() } else { problem = "Live Mic couldn’t start for this Mac." }
-                                }
-                            }
-                            .disabled(busy)
-                        } else {
-                            Text("When you’re ready to talk, connect over Tailscale, tap Control, then tap Skydive + Live Mic.")
-                        }
+                        Label("Saved for \(host.name) · not tested", systemImage: "checkmark.circle")
+                        Text("Connect over Tailscale, tap Control, then choose the Voice deck. Saving never starts audio.")
                     }
                     Button("Forget receiver", role: .destructive) {
                         busy = true
@@ -409,6 +310,209 @@ struct LiveMicSheet: View {
                 loading = false
             }
             .interactiveDismissDisabled(busy)
+        }
+    }
+}
+
+struct VoiceDeck: View {
+    let session: VNCSession
+    let coordinator: SessionCoordinator
+    @State private var paired = false
+    @State private var checking = true
+    @State private var problem: String?
+    @State private var confirmLauncher = false
+    @State private var showHelp = false
+
+    private var working: Bool {
+        session.liveMic.hasSession || session.voicePermissionPending || session.voiceStartPending || session.voicePreparation.stage == .opening
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Voice to \(coordinator.activeHost?.name ?? "this Mac")").font(.headline)
+                        Spacer(minLength: 4)
+                        Button("Receiver settings", systemImage: "gearshape") {
+                            session.stopLiveMic()
+                            coordinator.liveMicSetupHost = coordinator.activeHost
+                        }
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                    }
+                    Text(status).font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("voiceTransportStatus")
+                    Text("Audio input only. Read replies on the Mac screen.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if session.liveMic.hasSession {
+                        Text("Skydive status unknown. Phone mic mute does not mute Skydive; background listening may still count toward usage.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if let notice = session.liveMic.stopNotice {
+                        Text(notice).font(.callout)
+                        Button("Dismiss notice", action: session.liveMic.dismissStopNotice).frame(minHeight: 44)
+                    }
+                    if let problem { Text(problem).font(.callout) }
+                    if !working { entry }
+                    DisclosureGroup(isExpanded: $showHelp) {
+                        Text("Use Skydive’s microphone control on the Mac to mute Voice, and its Stop control to end a task. DuoComputer cannot verify that state. Hiding its window may leave it listening.")
+                            .font(.callout)
+                        Text("Phone mic mute closes capture and the audio connection. Unmute reconnects only after your tap and never opens Skydive again. Stop Live Mic ends this forwarding session.")
+                            .font(.callout)
+                        Text("Select the dedicated virtual input for Skydive on the Mac. Restore any Mac input you deliberately changed when finished.")
+                            .font(.callout)
+                    } label: {
+                        Label("Skydive controls", systemImage: "questionmark.circle").frame(minHeight: 44)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if working {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { captureButtons }
+                    VStack(spacing: 8) { captureButtons }
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
+        .buttonStyle(.bordered)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("voiceDeck")
+        .task(id: coordinator.liveMicSetupHost?.id) {
+            if let host = coordinator.activeHost { paired = await coordinator.hasLiveMicLink(for: host.id) }
+            checking = false
+        }
+        .confirmationDialog("Is Control–Space your Skydive shortcut?", isPresented: $confirmLauncher, titleVisibility: .visible) {
+            Button("Open Skydive with Control–Space") { prepare(openLauncher: true) }
+            Button("I'll open Skydive on the Mac") { prepare(openLauncher: false) }
+        } message: {
+            Text("This toggles its launcher and may hide an open window. It does not start Voice or the phone microphone.")
+        }
+    }
+
+    private var status: String {
+        if session.dictation.isOn { return "Dictating text · Live Mic off" }
+        if session.voiceStartPending { return "Checking receiver…" }
+        if session.voicePermissionPending { return "Checking microphone permission · capture off" }
+        if session.voicePreparation.stage == .opening { return "Opening Skydive · phone mic off" }
+        switch session.liveMic.state {
+        case .off: return "Phone microphone off"
+        case .connecting: return "Connecting · phone mic off"
+        case .live: return "Sending iPhone audio to \(coordinator.activeHost?.name ?? "the Mac")"
+        case .muted: return "Phone mic muted · audio disconnected"
+        case .failed: return "Phone audio stopped"
+        }
+    }
+
+    @ViewBuilder private var entry: some View {
+        if checking {
+            ProgressView("Checking saved receiver…")
+        } else if session.isDemo {
+            Text("Voice needs a saved Mac and a private receiver. The demo never captures audio.").font(.callout)
+        } else if !paired {
+            Text("Pair this saved Mac’s private receiver before using Voice.").font(.callout)
+            Button("Set up receiver") { coordinator.liveMicSetupHost = coordinator.activeHost }.frame(minHeight: 44)
+        } else if session.liveMicBlockedByKnownLock {
+            Text("Unlock the Mac to use Voice. Audio stays off afterward.").font(.callout)
+        } else if !session.canSendInput {
+            Text("Tap Control above the Mac screen to use Voice.").font(.callout)
+        } else if session.typingBlockedReason != nil {
+            Text("Answer the Mac’s pop-up before preparing Voice.").font(.callout)
+        } else if session.dictation.isOn {
+            Text("Dictate types text. Stop dictation before starting Live Mic.").font(.callout)
+        } else if session.voicePreparation.stage == .ready {
+            Text("Choose Voice on the Mac, then tap Start Live Mic. Opening the launcher does not establish listening.").font(.callout)
+            Button("Start Live Mic") { start() }.frame(minHeight: 44).accessibilityIdentifier("startLiveMic")
+        } else {
+            Text("Receiver saved · not tested in this session.").font(.caption).foregroundStyle(.secondary)
+            Button("Skydive + Live Mic") { confirmLauncher = true }.frame(minHeight: 44)
+                .accessibilityIdentifier("prepareSkydiveVoice")
+            Button("Live Mic only") { start() }.frame(minHeight: 44)
+        }
+    }
+
+    @ViewBuilder private var captureButtons: some View {
+        if session.liveMic.state == .live || session.liveMic.state == .muted {
+            Button(session.liveMic.state == .muted ? "Unmute phone mic" : "Mute phone mic") {
+                if session.liveMic.state == .muted { start() } else { session.liveMic.mute() }
+            }
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+            .accessibilityIdentifier("phoneMicMute")
+        }
+        Button("Stop Live Mic", systemImage: "stop.fill", role: .destructive) {
+            session.stopLiveMic()
+            problem = nil
+        }
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+        .accessibilityIdentifier("stopLiveMic")
+    }
+
+    private func prepare(openLauncher: Bool) {
+        guard let ticket = session.voicePreparation.begin() else { return }
+        let intent = session.liveMic.intentGeneration
+        Task {
+            guard session.voicePreparation.generation == ticket,
+                  session.voicePreparation.stage == .opening,
+                  session.liveMic.intentGeneration == intent else { return }
+            let opened: Bool
+            if openLauncher { opened = await session.openSkydiveForLiveMic() }
+            else { opened = session.canSendInput && !session.liveMicBlockedByKnownLock }
+            guard session.liveMic.intentGeneration == intent else { return }
+            session.voicePreparation.finish(ticket, opened: opened)
+            if !opened { problem = "Skydive could not open. Check Control and the Mac screen. Nothing was captured." }
+        }
+    }
+
+    private func start() {
+        guard let host = coordinator.activeHost, !session.voicePermissionPending,
+              !session.voiceStartPending, !session.liveMic.isOn else { return }
+        problem = nil
+        let intent = session.liveMic.intentGeneration
+        session.voicePermissionGeneration = intent
+        Task {
+            defer {
+                if session.voicePermissionGeneration == intent { session.voicePermissionGeneration = nil }
+            }
+            guard session.liveMic.intentGeneration == intent else { return }
+            let permitted = await session.liveMic.preparePermissionForExplicitStart()
+            guard session.liveMic.intentGeneration == intent else { return }
+            guard permitted else {
+                problem = "Allow microphone access in Settings, then tap Start Live Mic again. Nothing was captured."
+                return
+            }
+            if !(await coordinator.startLiveMic(for: session, hostID: host.id)),
+               session.liveMic.intentGeneration == intent,
+               !session.voiceStartPending, !session.liveMic.hasSession {
+                problem = "Live Mic could not start. Check Control, the saved receiver and Tailscale. Tap again when ready."
+            }
+        }
+    }
+}
+
+struct CompactAudioStatus: View {
+    let session: VNCSession
+    let destination: String
+    let showVoice: () -> Void
+
+    var body: some View {
+        if session.liveMic.hasSession || session.voicePermissionPending || session.voiceStartPending || session.voicePreparation.stage == .opening {
+            HStack(spacing: 8) {
+                Button(action: showVoice) {
+                    Label(session.liveMic.state == .muted ? "Phone mic muted" : session.liveMic.state == .live ? "Audio → \(destination)" : "Preparing audio → \(destination)", systemImage: "mic")
+                        .font(.caption.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+                Spacer(minLength: 0)
+                Button("Stop Live Mic", role: .destructive, action: session.stopLiveMic)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityIdentifier("stopLiveMic")
+            }
+            .buttonStyle(.bordered)
+            .padding(.horizontal, 12)
+        } else if session.liveMic.stopNotice != nil, !session.dictation.isOn {
+            Button("Phone audio stopped · Details", action: showVoice).frame(minHeight: 44)
+                .padding(.horizontal, 12)
         }
     }
 }

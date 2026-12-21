@@ -2,7 +2,7 @@
 import SwiftUI
 import UIKit
 
-enum DeckMode: String { case trackpad, keyboard }
+enum DeckMode: String, CaseIterable { case trackpad, keyboard, voice }
 
 /// Laptop pose (Duo half-open, fold horizontal): the Mac screen on the top half, this deck on
 /// the bottom. Trackpad mode: modifiers | trackpad + click buttons | Esc/Tab/arrows.
@@ -30,7 +30,7 @@ struct LaptopDeck: View {
         .animation(.spring(duration: 0.35, bounce: 0.2), value: mode)
         .onChange(of: mode, initial: true) { _, m in
             keyboardShown = (m == .keyboard)
-            if m == .trackpad {
+            if m != .keyboard {
                 UIApplication.shared.dismissKeyboard()
             }
         }
@@ -38,62 +38,27 @@ struct LaptopDeck: View {
 
     @ViewBuilder private var deckContent: some View {
             header
+            if mode != .keyboard, session.dictation.state != .off { DictationBar(session: session) }
             if mode == .trackpad {
                 trackpadDeck
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            } else if mode == .voice {
+                VoiceDeck(session: session, coordinator: coordinator)
             } else {
+                KeyboardDeckTools(session: session, composeShown: $composeShown)
                 // Keyboard mode: the keys live in LaptopKeyStrip, above the fold, so the
                 // keyboard can't cover them. Only this header stays on the deck.
                 Spacer(minLength: 0)
             }
     }
 
-    // MARK: Header — tools left, mode switch centre, session right
-
     private var header: some View {
-        // Must fit the folded-out width (~466 pt): "Copy text from screen" lives in the ••• menu.
-        HStack(spacing: 8) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    DeckIconButton(systemImage: "doc.on.clipboard", label: "Paste to Mac", action: session.pasteClipboard)
-                        .pasteBeamSource()
-                    DeckIconButton(systemImage: composeShown ? "text.bubble.fill" : "text.bubble", label: "Text box",
-                                   on: composeShown) {
-                        withAnimation(.snappy) { composeShown.toggle() }
-                    }
-                    Button(action: session.toggleDictation) {
-                        Text(session.dictation.isOn ? "Stop" : "Dictate")
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .padding(.horizontal, 7)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(.capsule)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-                    .accessibilityLabel(session.dictation.isOn ? "Stop dictating text" : "Dictate text")
-                    .accessibilityIdentifier("dictateTextControl")
-                }
-            }
-            Spacer(minLength: 0)
-            HStack(spacing: 8) {
-                SkyGlyph()
-                DeckModePicker(mode: $mode) { m in
-                    if m == .keyboard { keyboardShown = true }   // re-show even if already selected
-                }
-            }
-            Spacer(minLength: 0)
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    SessionMenu(session: session, coordinator: coordinator)
-                        .frame(width: 44, height: 44)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                    DeckIconButton(systemImage: "rectangle.portrait.and.arrow.right", label: "Disconnect", tint: .red) {
-                        confirmDisconnect = true
-                    }
-                    .padding(.leading, 4)
-                    .disconnectConfirmation(isPresented: $confirmDisconnect, coordinator: coordinator)
-                }
+        VStack(spacing: 8) {
+            DeckHeader(session: session, coordinator: coordinator, mode: $mode, onSelect: { m in
+                keyboardShown = m == .keyboard
+            })
+            if mode != .voice {
+                CompactAudioStatus(session: session, destination: coordinator.activeHost?.name ?? "Mac") { mode = .voice }
             }
         }
     }
@@ -115,13 +80,13 @@ struct LaptopDeck: View {
 
             VStack(spacing: 7) {
                 DeckKey(label: Text("esc").font(.callout.weight(.medium)), accent: .nav) { session.press(.escape) }
-                    .frame(height: 40)
+                    .frame(height: 44)
                 DeckKey(label: Image(systemName: "arrow.right.to.line"), accent: .nav) { session.press(.tab) }
-                    .frame(height: 40)
+                    .frame(height: 44)
                 DeckKey(label: Image(systemName: "delete.left"), repeats: true, accent: .nav) { session.press(.delete) }
-                    .frame(height: 40)
+                    .frame(height: 44)
                 DeckKey(label: Image(systemName: "return"), accent: .nav) { session.pressReturnKey() }
-                    .frame(height: 40)
+                    .frame(height: 44)
                 Spacer(minLength: 0)
                 ArrowCluster(session: session)
             }
@@ -135,34 +100,94 @@ struct LaptopDeck: View {
 struct LaptopKeyStrip: View {
     let session: VNCSession
 
+    static func columns(for width: CGFloat) -> Int {
+        max(1, min(12, Int((max(width - 20, 0) + 5) / 49)))
+    }
+
+    static func height(for width: CGFloat) -> CGFloat {
+        let rows = (12 + columns(for: width) - 1) / columns(for: width)
+        return CGFloat(rows * 44 + (rows - 1) * 5 + 12)
+    }
+
     var body: some View {
-        // Twelve keys that always fit, like the iOS keyboard's row: a strip that scrolled let a
-        // swipe toward ⌘ start on esc, and could leave the modifiers out of reach.
-        HStack(spacing: 5) {
-            // What answers a dialog first (Return apart from esc); the sticky modifiers last.
-            DeckKey(label: Text("esc").font(.callout.weight(.medium)), accent: .nav) { session.press(.escape) }.stripKey()
-            DeckKey(label: Image(systemName: "arrow.right.to.line"), accent: .nav) { session.press(.tab) }.stripKey()
-            DeckKey(label: Image(systemName: "delete.left"), repeats: true, accent: .nav) { session.press(.delete) }.stripKey()
-            DeckKey(label: Image(systemName: "return"), accent: .nav) { session.pressReturnKey() }.stripKey()
-            ForEach([("arrow.left", VNCKeyCode.leftArrow), ("arrow.up", .upArrow),
-                     ("arrow.down", .downArrow), ("arrow.right", .rightArrow)], id: \.0) { icon, key in
-                DeckKey(label: Image(systemName: icon), repeats: true, accent: .arrow) { session.press(key) }.stripKey()
+        GeometryReader { proxy in
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 44), spacing: 5),
+                                     count: Self.columns(for: proxy.size.width)), spacing: 5) {
+                DeckKey(label: Text("esc"), accent: .nav) { session.press(.escape) }.stripKey()
+                DeckKey(label: Image(systemName: "arrow.right.to.line"), accent: .nav) { session.press(.tab) }.stripKey()
+                DeckKey(label: Image(systemName: "delete.left"), repeats: true, accent: .nav) { session.press(.delete) }.stripKey()
+                DeckKey(label: Image(systemName: "return"), accent: .nav) { session.pressReturnKey() }.stripKey()
+                ForEach([("arrow.left", VNCKeyCode.leftArrow), ("arrow.up", .upArrow),
+                         ("arrow.down", .downArrow), ("arrow.right", .rightArrow)], id: \.0) { icon, key in
+                    DeckKey(label: Image(systemName: icon), repeats: true, accent: .arrow) { session.press(key) }.stripKey()
+                }
+                ForEach(Modifier.allCases, id: \.self) { m in
+                    DeckModifierKey(session: session, modifier: m).stripKey()
+                }
             }
-            ForEach(Modifier.allCases, id: \.self) { m in
-                DeckModifierKey(session: session, modifier: m).stripKey()
-            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
         }
-        .frame(height: 42)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity)
-        .background {
-            ZStack {
-                LinearGradient(colors: [Color(white: 0.09), Color(white: 0.13)], startPoint: .top, endPoint: .bottom)
-                SkyTheme.shared.deckTint
-            }
-        }
+        .background(Color(white: 0.1))
         .environment(\.colorScheme, .dark)
+    }
+}
+
+struct KeyboardDeckTools: View {
+    let session: VNCSession
+    @Binding var composeShown: Bool
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Button("Text box", systemImage: "text.bubble") { composeShown.toggle() }
+                    .frame(minWidth: 44, minHeight: 44)
+                KeyBarDictationToggle(session: session)
+                Button("Paste", systemImage: "doc.on.clipboard", action: session.pasteClipboard)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .pasteBeamSource()
+            }
+            .buttonStyle(.bordered)
+            if session.dictation.state != .off { DictationBar(session: session) }
+        }
+    }
+}
+
+struct DeckHeader: View {
+    let session: VNCSession
+    let coordinator: SessionCoordinator
+    @Binding var mode: DeckMode
+    var split: FoldSplit? = nil
+    var collapse: (() -> Void)? = nil
+    var onSelect: (DeckMode) -> Void = { _ in }
+
+    var body: some View {
+        Group {
+            if let split {
+                FoldSplitRow(split: split) {
+                    DeckModePicker(mode: $mode, onSelect: onSelect)
+                } right: { accessories.frame(maxWidth: .infinity, alignment: .trailing) }
+            } else {
+                HStack(spacing: 8) {
+                    DeckModePicker(mode: $mode, onSelect: onSelect).layoutPriority(1)
+                    Spacer(minLength: 0)
+                    accessories
+                }
+            }
+        }
+        .padding(.horizontal, split == nil ? 8 : 0)
+        .padding(.vertical, 4)
+    }
+
+    private var accessories: some View {
+        HStack(spacing: 4) {
+            if let collapse {
+                Button("Hide controls", systemImage: "chevron.down", action: collapse)
+                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
+            }
+            SessionMenu(session: session, coordinator: coordinator)
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -219,16 +244,22 @@ private struct TrackpadPad: View {
 }
 
 /// Segmented glass switch with a sliding highlight.
-private struct DeckModePicker: View {
+struct DeckModePicker: View {
     @Binding var mode: DeckMode
     var onSelect: (DeckMode) -> Void = { _ in }
     @Namespace private var ns
 
     var body: some View {
-        // Both segments show labels, or (when narrow) both show icons only.
         ViewThatFits(in: .horizontal) {
             segments(compact: false)
-            segments(compact: true)
+            Menu {
+                ForEach(DeckMode.allCases, id: \.self) { choice in
+                    Button(choice.rawValue.capitalized) { mode = choice; onSelect(choice) }
+                }
+            } label: {
+                Label(mode.rawValue.capitalized, systemImage: "chevron.up.chevron.down")
+                    .frame(minWidth: 44, minHeight: 44)
+            }
         }
         .padding(3)
         .glassEffect(.regular, in: .capsule)
@@ -239,6 +270,7 @@ private struct DeckModePicker: View {
         HStack(spacing: 2) {
             segment(.trackpad, "Trackpad", "rectangle.and.hand.point.up.left", compact)
             segment(.keyboard, "Keyboard", "keyboard", compact)
+            segment(.voice, "Voice", "waveform", compact)
         }
     }
 
@@ -248,11 +280,11 @@ private struct DeckModePicker: View {
             onSelect(m)
         } label: {
             Group {
-                if compact { Image(systemName: icon) } else { Label(title, systemImage: icon).fixedSize() }
+                if compact { Image(systemName: icon) } else { Text(title).fixedSize() }
             }
                 .font(.subheadline.weight(.medium))
-                .padding(.horizontal, 12)
-                .frame(height: 38)
+                .padding(.horizontal, 8)
+                .frame(minWidth: 44, minHeight: 44)
                 .foregroundStyle(mode == m ? .primary : .secondary)
                 .background {
                     if mode == m {
@@ -262,11 +294,13 @@ private struct DeckModePicker: View {
                 .contentShape(.capsule)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(mode == m ? .isSelected : [])
+        .accessibilityIdentifier("deckMode.\(m.rawValue)")
     }
 }
 
 private extension View {
-    func stripKey() -> some View { frame(minWidth: 28, maxWidth: 50) }
+    func stripKey() -> some View { frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, maxHeight: 44) }
 }
 
 /// A key on the deck: glass, pressable, optional auto-repeat while held. Repeating keys fire on

@@ -1256,6 +1256,15 @@ struct LiveMicGateTests {
     @Test func savedMacCanPairOfflineWithoutEnablingTheMicrophone() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let keychain = KeychainStore(service: "DuoRemote.test." + UUID().uuidString)
+        do {
+            try await keychain.set("synthetic-capability-probe", key: "capability")
+            try await keychain.delete(key: "capability")
+        } catch KeychainStoreError.unhandledError(status: -34018) {
+            withKnownIssue("Unsigned simulator hosts lack the Keychain entitlement; entitled-device pairing remains an integration gate.") {
+                Issue.record("Simulator Keychain returned errSecMissingEntitlement.")
+            }
+            return
+        }
         let store = HostStore(fileURL: url, keychain: keychain)
         let coordinator = SessionCoordinator(store: store)
         let mac = Host(name: "Test Mac", hostname: "mini.example-tailnet.ts.net", username: "test")
@@ -1267,7 +1276,7 @@ struct LiveMicGateTests {
         #expect(await coordinator.setLiveMicLink(link, for: mac.id))
         #expect(await coordinator.hasLiveMicLink(for: mac.id))
         let session = VNCSession(hostname: mac.hostname)
-        #expect(!(await coordinator.startLiveMic(for: session, hostID: mac.id, openingSkydive: true)))
+        #expect(!(await coordinator.startLiveMic(for: session, hostID: mac.id)))
         #expect(session.liveMic.state == .off)
         #expect(await coordinator.removeLiveMicLink(for: mac.id))
         #expect(!(await coordinator.hasLiveMicLink(for: mac.id)))
@@ -1287,7 +1296,7 @@ struct LiveMicGateTests {
         _ = demo.requestControl()
         #expect(!coordinator.liveMicAllowed(for: demo, hostID: host.id))
         #expect(!(await coordinator.startLiveMic(for: demo, hostID: host.id)))
-        #expect(!(await coordinator.startLiveMic(for: demo, hostID: host.id, openingSkydive: true)))
+        #expect(!(await coordinator.startLiveMic(for: demo, hostID: host.id)))
         #expect(!(await demo.openSkydiveForLiveMic()))
         #expect(demo.liveMic.state == .off)
     }
@@ -1668,6 +1677,44 @@ struct LiveMicForwardingEntryTests {
         #expect(!late.active)
     }
 
+    @Test func fiveSecondPhoneMuteClosesAndExplicitUnmuteStartsOnlyOneNewTransport() async throws {
+        _ = try await stats(reset: true)
+        let source = SyntheticForwardingCapture(.twoBursts)
+        let mic = try microphone(source)
+        defer { mic.stop() }
+        let target = try destination()
+        mic.start(destination: target, stillAllowed: { true }, mayCapture: { true })
+        try await wait { try await stats().burst1Frames >= 10 }
+        mic.mute()
+        try await wait { try await !stats().active }
+        let muted = try await stats()
+        #expect(mic.state == .muted)
+        #expect(source.stops == 1)
+        source.lateFrame()
+        try await Task.sleep(for: .seconds(5))
+        let silent = try await stats()
+        #expect(!silent.active)
+        #expect(silent.connections == 1)
+        #expect(silent.burst1Frames == muted.burst1Frames)
+        #expect(silent.burst2Frames == 0)
+        #expect(source.starts == 1)
+        mic.start(destination: target, stillAllowed: { true }, mayCapture: { true })
+        mic.start(destination: target, stillAllowed: { true }, mayCapture: { true })
+        try await wait { try await stats().burst1Frames > muted.burst1Frames + 10 }
+        #expect(mic.state == .live)
+        #expect(source.starts == 2)
+        #expect(try await stats().connections == 2)
+        mic.stop()
+        mic.stop()
+        try await wait { try await !stats().active }
+        source.lateFrame()
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(mic.state == .off)
+        #expect(source.stops == 2)
+        #expect(try await stats().connections == 2)
+        try record(try await stats(), testCase: "five_second_mute_explicit_unmute")
+    }
+
     @Test func aPauseWithoutFramesClosesAndNeverReconnects() async throws {
         _ = try await stats(reset: true)
         let source = SyntheticForwardingCapture(.missingFrames)
@@ -1745,5 +1792,86 @@ struct SkydiveShortcutTests {
         #expect(SkydiveShortcut.launcherModifiers == [.control])
         #expect(SkydiveShortcut.launcherKey == .space)
         #expect(SkydiveShortcut.launcherKey != .return)
+    }
+}
+
+
+struct VoicePreparationTests {
+    @Test func aDoubleTapAndRetryCannotToggleTheLauncherTwice() throws {
+        var flow = VoicePreparation()
+        let ticketValue = flow.begin()
+        let ticket = try #require(ticketValue)
+        let accepted1 = flow.begin() == nil
+        #expect(accepted1)
+        flow.finish(ticket, opened: true)
+        #expect(flow.stage == .ready)
+        let accepted2 = flow.begin() == nil
+        #expect(accepted2)
+        flow.cancel()
+        flow.finish(ticket, opened: true)
+        #expect(flow.stage == .idle)
+    }
+
+    @Test func stopRejectsStalePreparationAfterANewStart() throws {
+        var flow = VoicePreparation()
+        let oldValue = flow.begin()
+        let old = try #require(oldValue)
+        flow.cancel()
+        let freshValue = flow.begin()
+        let fresh = try #require(freshValue)
+        flow.finish(old, opened: true)
+        #expect(flow.stage == .opening)
+        flow.finish(fresh, opened: true)
+        #expect(flow.stage == .ready)
+    }
+}
+
+@MainActor
+struct PhoneMicMuteTests {
+    @Test func stopInvalidatesPreflightEvenBeforeCaptureStarts() {
+        let mic = LiveMicrophone()
+        let intent = mic.intentGeneration
+        mic.stop()
+        #expect(mic.intentGeneration != intent)
+        #expect(mic.state == .off)
+        #expect(!mic.hasSession)
+    }
+
+
+    @Test func stopClearsOnlyTheCurrentPermissionAndStartIntent() {
+        let session = VNCSession.demo()
+        let old = session.liveMic.intentGeneration
+        session.voiceStartGeneration = old
+        session.voicePermissionGeneration = old
+        #expect(session.voiceStartPending)
+        #expect(session.voicePermissionPending)
+        session.stopLiveMic()
+        #expect(!session.voiceStartPending)
+        #expect(!session.voicePermissionPending)
+        session.voicePermissionGeneration = session.liveMic.intentGeneration
+        #expect(session.voicePermissionPending)
+        #expect(session.voicePermissionGeneration != old)
+    }
+
+    @Test func muteRejectsOldReadyAndStopClearsResumeIntent() throws {
+        var mic = LiveMicLifecycle()
+        let firstValue = mic.begin()
+        let first = try #require(firstValue)
+        let accepted3 = mic.markLive(first)
+        #expect(accepted3)
+        let accepted4 = mic.end(.muted, reason: .explicitStop)
+        #expect(accepted4)
+        #expect(mic.state == .muted)
+        #expect(!mic.isOn)
+        let accepted5 = !mic.markLive(first)
+        #expect(accepted5)
+        let unmuteValue = mic.begin()
+        let unmute = try #require(unmuteValue)
+        #expect(unmute != first)
+        let accepted6 = mic.end(.off, reason: .explicitStop)
+        #expect(accepted6)
+        let accepted7 = !mic.markLive(unmute)
+        #expect(accepted7)
+        #expect(mic.state == .off)
     }
 }

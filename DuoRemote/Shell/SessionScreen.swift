@@ -34,6 +34,7 @@ struct SessionScreen: View {
     @AppStorage("deckMode") private var deckMode: DeckMode = .trackpad
 
     #if DEBUG
+    var previewFold: CGRect? = nil
     private let forceLaptop = ProcessInfo.processInfo.arguments.contains("-laptopDemo")
     #else
     private let forceLaptop = false
@@ -42,6 +43,9 @@ struct SessionScreen: View {
     /// Laptop pose: the fold running across the window, half-open → screen on top, deck below.
     /// Also when flat, and on any tall window wide enough for the deck (iPad portrait).
     private var laptopFold: CGRect? {
+        #if DEBUG
+        if let previewFold, fullSize.height > 0 { return previewFold }
+        #endif
         if forceLaptop, fullSize.height > 0 {
             return CGRect(x: 0, y: fullSize.height * 0.5 - 6, width: fullSize.width, height: 12)
         }
@@ -86,7 +90,7 @@ struct SessionScreen: View {
         // Status and bars are hidden in a session, so the Mac's screen may use that space.
         i.leading = 0
         i.trailing = 0
-        if !barCollapsed { i.bottom += barHeight }
+        i.bottom += barHeight
         return i
     }
 
@@ -118,6 +122,10 @@ struct SessionScreen: View {
                     restoreDeckKeyboard()
                 }
             }
+            .onChange(of: deckMode) { _, mode in
+                keyboardShown = mode == .keyboard
+                if mode != .keyboard { UIApplication.shared.dismissKeyboard(); composeShown = false }
+            }
             .onChange(of: keyboardShown) { _, shown in
                 // iOS dismisses the keyboard when a fold moves the app between screens; in laptop
                 // keyboard mode, bring it back.
@@ -127,14 +135,14 @@ struct SessionScreen: View {
             .overlay { PasteBeamOverlay() }
             .overlay {
                 FloatingChrome(session: session, coordinator: coordinator, barCollapsed: $barCollapsed,
-                               bottomInset: laptopFold == nil && !barCollapsed ? barHeight : 0)
+                               bottomInset: laptopFold.map { deckMode == .keyboard ? max((stripHeight - $0.height) / 2, 0) : 0 } ?? barHeight)
             }
             .overlay(alignment: .bottom) {
                 // Laptop pose: the text box floats on the keyboard's top edge, or above the key
                 // strip in keyboard mode (keyboard avoidance is off in laptop pose, so it's placed
                 // by hand).
                 if let f = laptopFold, passwordSentID != nil, !composeShown, session.popup == nil, !session.macLocked {
-                    let stripTop = deckMode == .keyboard ? f.minY - max((Self.stripHeight - f.height) / 2, 0) : .infinity
+                    let stripTop = deckMode == .keyboard ? f.minY - max((stripHeight - f.height) / 2, 0) : .infinity
                     let top = min(keyboardTop ?? fullSize.height, stripTop)
                     PasswordSentChip(retry: typePasswordAgain)
                         .padding(.bottom, max(fullSize.height - top, 0) + 6)
@@ -143,7 +151,7 @@ struct SessionScreen: View {
                         .transition(.opacity)
                 }
                 if let f = laptopFold, composeShown {
-                    let stripTop = deckMode == .keyboard ? f.minY - max((Self.stripHeight - f.height) / 2, 0) : .infinity
+                    let stripTop = deckMode == .keyboard ? f.minY - max((stripHeight - f.height) / 2, 0) : .infinity
                     let top = min(keyboardTop ?? fullSize.height, stripTop)
                     ComposeBox(session: session, isShown: $composeShown, text: $composeText, secure: $composeSecure,
                                onPasswordSent: passwordSent)
@@ -177,10 +185,19 @@ struct SessionScreen: View {
                 withAnimation(.snappy) { barCollapsed = false; composeShown = true }
             }
             .task { await session.watchForPopups() }
+            #if DEBUG
+            .task {
+                if ProcessInfo.processInfo.arguments.contains("-voiceDemo") { deckMode = .voice }
+            }
+            #endif
             // The microphone is never left on behind another screen.
-            .onDisappear { session.dictation.cancel(); session.liveMic.stop(reason: .screenClosed) }
+            .onDisappear {
+                session.cancelVoicePreparation()
+                session.dictation.cancel()
+                session.liveMic.stop(reason: .screenClosed)
+            }
             .onChange(of: session.macLocked) { _, locked in
-                if locked { session.liveMic.stop(reason: .macLocked) }
+                if locked { session.cancelVoicePreparation(); session.liveMic.stop(reason: .macLocked) }
             }
             .task(id: passwordSentID) {
                 guard passwordSentID != nil else { return }
@@ -261,14 +278,14 @@ struct SessionScreen: View {
         .ignoresSafeArea()
     }
 
-    private static let stripHeight: CGFloat = 54
+    private var stripHeight: CGFloat { LaptopKeyStrip.height(for: fullSize.width) }
     /// Narrower tall windows (phones, iPad split view) keep the key bar.
     private static let deckMinWidth: CGFloat = 700
 
     private func laptopStack(fold f: CGRect) -> some View {
         // Keyboard mode: the key strip sits centred on the fold (the gutter between the Mac's
         // screen and the keyboard) instead of taking height from the screen.
-        let overhang = deckMode == .keyboard ? max((Self.stripHeight - f.height) / 2, 0) : 0
+        let overhang = deckMode == .keyboard ? max((stripHeight - f.height) / 2, 0) : 0
         return VStack(spacing: 0) {
             RemoteCanvas(session: session)
                 .overlay { ControlEdge(session: session) }
@@ -306,7 +323,8 @@ struct SessionScreen: View {
                                onPasswordSent: passwordSent)
                                 .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
-                        SessionBar(session: session, coordinator: coordinator, split: barSplit,
+                        SessionBar(session: session, coordinator: coordinator, split: barSplit, mode: $deckMode,
+                                   voiceHeight: min(max(fullSize.height * 0.42, 240), 340),
                                    keyboardShown: keyboardToggle, composeShown: $composeShown) {
                             // The text box goes with the keys: left open out of sight, it would
                             // keep the hardware keyboard from reaching the Mac.
@@ -317,6 +335,17 @@ struct SessionScreen: View {
                     .ignoresSafeArea(.container, edges: .horizontal)   // use the side-bar area too
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    VStack(spacing: 4) {
+                        FoldClearContent(split: barSplit) {
+                            VStack(spacing: 4) {
+                                CompactAudioStatus(session: session, destination: coordinator.activeHost?.name ?? "Mac") { deckMode = .voice; barCollapsed = false }
+                                if session.dictation.state != .off { DictationBar(session: session) }
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                 }
             }
     }
@@ -327,82 +356,64 @@ private struct SessionBar: View {
     let session: VNCSession
     let coordinator: SessionCoordinator
     let split: FoldSplit?
+    @Binding var mode: DeckMode
+    let voiceHeight: CGFloat
     @Binding var keyboardShown: Bool
     @Binding var composeShown: Bool
     let collapse: () -> Void
     @State private var confirmDisconnect = false
 
     var body: some View {
-        content
-            .padding(.horizontal, 8)
-            // The whole bar catches touches, so a tap between buttons never falls through to
-            // the canvas behind it (which would click the Mac).
-            .background { Color.black.opacity(0.001).padding(.vertical, -4) }
+        VStack(spacing: 4) {
+            DeckHeader(session: session, coordinator: coordinator, mode: $mode, split: split, collapse: collapse) { choice in
+                keyboardShown = choice == .keyboard
+            }
+            if mode == .voice {
+                if session.dictation.state != .off {
+                    FoldClearContent(split: split) { DictationBar(session: session) }
+                }
+                FoldClearContent(split: split) { voice }
+            } else {
+                if mode == .keyboard {
+                    FoldClearContent(split: split) { KeyboardDeckTools(session: session, composeShown: $composeShown) }
+                }
+                keys
+                FoldClearContent(split: split) {
+                    VStack(spacing: 4) {
+                        CompactAudioStatus(session: session, destination: coordinator.activeHost?.name ?? "Mac") { mode = .voice }
+                        if mode != .keyboard, session.dictation.state != .off { DictationBar(session: session) }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .background { Color.black.opacity(0.92).padding(.vertical, -4) }
+        .environment(\.colorScheme, .dark)
     }
 
-    @ViewBuilder private var content: some View {
+    private var voice: some View {
+        VoiceDeck(session: session, coordinator: coordinator).frame(height: voiceHeight)
+    }
+
+    @ViewBuilder private var keys: some View {
         if let split {
-            // Fold crosses the bar: modifiers + keyboard on the leading page, navigation keys +
-            // session controls on the trailing one, so no key sits on the fold.
-            // Each half scrolls, so its content can never push the bar wider than the split allows.
             FoldSplitRow(split: split) {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        KeyBarModifierKeys(session: session)
-                        KeyBarKeyboardToggle(shown: $keyboardShown)
-                        KeyBarDictationToggle(session: session)
-                    }
-                    .padding(8)
-                }
-                .scrollIndicators(.hidden)
-                .fixedSize(horizontal: false, vertical: true)
-                .glassEffect(.regular, in: .rect(cornerRadius: 22))
+                ScrollView(.horizontal) { KeyBarModifierKeys(session: session).padding(8) }
+                    .scrollIndicators(.hidden)
+                    .fixedSize(horizontal: false, vertical: true)
             } right: {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
                         KeyBarMouseKeys(session: session)
                         KeyBarNavigationKeys(session: session)
-                        controls
-                    }
-                    .padding(8)
+                    }.padding(8)
                 }
                 .scrollIndicators(.hidden)
                 .fixedSize(horizontal: false, vertical: true)
-                .glassEffect(.regular, in: .rect(cornerRadius: 22))
             }
         } else {
-            KeyBar(session: session, keyboardShown: $keyboardShown) { controls }
-                .glassEffect(.regular, in: .rect(cornerRadius: 22))
-                .clipShape(.rect(cornerRadius: 22))   // keep the scrolling key row inside the bar
+            KeyBar(session: session, keyboardShown: $keyboardShown) { EmptyView() }
         }
-    }
-
-    private var controls: some View {
-        HStack(spacing: 4) {
-            Button("Text box", systemImage: composeShown ? "text.bubble.fill" : "text.bubble") {
-                withAnimation(.snappy) { composeShown.toggle() }
-            }
-            .barButton()
-            // Blue (filled) while the text box is open, plain while it's closed.
-            .foregroundStyle(composeShown ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-            .accessibilityValue(composeShown ? "On" : "Off")
-            Button("Paste to Mac", systemImage: "doc.on.clipboard", action: session.pasteClipboard)
-                .barButton()
-                .pasteBeamSource()
-            Button("Hide keys", systemImage: "chevron.down", action: collapse)
-                .labelStyle(.iconOnly)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(.rect)
-            SessionMenu(session: session, coordinator: coordinator)
-            Button("Disconnect", systemImage: "rectangle.portrait.and.arrow.right") {
-                confirmDisconnect = true     // then back to the hosts list
-            }
-            .barButton()
-            .tint(.red)
-            .padding(.leading, 8)            // keep it clear of •••
-            .disconnectConfirmation(isPresented: $confirmDisconnect, coordinator: coordinator)
-        }
-        .padding(.horizontal, 8)
     }
 }
 
@@ -949,7 +960,7 @@ private struct ToastView: View {
 }
 
 /// While dictating: what's heard (typed on the Mac once each phrase is final) and Stop.
-private struct DictationBar: View {
+struct DictationBar: View {
     let session: VNCSession
 
     private var dictation: LiveDictation { session.dictation }
@@ -971,9 +982,11 @@ private struct DictationBar: View {
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glassProminent)
                     .tint(.orange)
+                    .frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel("Stop dictation")
             } else {
                 Button("Close", systemImage: "xmark") { dictation.clearFailure() }
+                    .frame(minWidth: 44, minHeight: 44)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
             }
@@ -1072,7 +1085,7 @@ private struct FloatingChrome: View {
                     // Top leading: clear of the Mac's notifications and menu-bar status items,
                     // which are what this app is mostly for.
                     VStack(alignment: .leading, spacing: 8) {
-                        sessionControls
+                        controlAndZoom
                             .frame(maxWidth: max(region.width - 24, 0), alignment: .leading)
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { controlsHeight = $0 }
                         // The card stays put and tappable wherever the pointer goes, and nothing
@@ -1094,22 +1107,7 @@ private struct FloatingChrome: View {
                             HiddenCardPill(text: "Lock screen hidden") { withAnimation(.snappy) { session.showLockCard() } }
                                 .transition(.opacity)
                         }
-                        if let message = session.liveMic.stopNotice {
-                            HStack {
-                                Text(message).fixedSize(horizontal: false, vertical: true)
-                                Button("Dismiss", action: session.liveMic.dismissStopNotice)
-                            }
-                            .font(.callout)
-                            .padding(8)
-                            .glassEffect(.regular, in: .rect(cornerRadius: 14))
-                            .frame(maxWidth: cardWidth, alignment: .leading)
-                        }
-                        if session.dictation.state != .off {
-                            DictationBar(session: session)
-                                .frame(maxWidth: cardWidth, alignment: .leading)
-                                .transition(.move(edge: .top).combined(with: .opacity))
-                        }
-                        // Below the dictation bar, so its Stop button doesn't move when a note comes.
+                        // Notices do not displace the deck's audio Stop control.
                         if let toast = session.toast {
                             ToastView(toast: toast)
                                 .frame(maxWidth: cardWidth, alignment: .leading)
@@ -1199,42 +1197,6 @@ private struct FloatingChrome: View {
         .opacity(session.pointerUnderChrome ? 0.12 : 1)
         .allowsHitTesting(!session.pointerUnderChrome)
         .animation(.easeOut(duration: 0.15), value: session.pointerUnderChrome)
-    }
-
-    private var showVoiceControls: Bool {
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-qaLiveMicChrome") { return true }
-        #endif
-        return !session.isDemo
-    }
-
-    @ViewBuilder private var sessionControls: some View {
-        if !showVoiceControls {
-            controlAndZoom
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    controlAndZoom
-                    SkydiveLiveMicControl(session: session, coordinator: coordinator)
-                    LiveMicControl(session: session, coordinator: coordinator)
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                VStack(alignment: .leading, spacing: 6) {
-                    controlAndZoom
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            SkydiveLiveMicControl(session: session, coordinator: coordinator)
-                            LiveMicControl(session: session, coordinator: coordinator)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        VStack(alignment: .leading, spacing: 6) {
-                            SkydiveLiveMicControl(session: session, coordinator: coordinator)
-                            LiveMicControl(session: session, coordinator: coordinator)
-                        }
-                    }
-                }
-            }
-        }
     }
 
     @ViewBuilder private var status: some View {
