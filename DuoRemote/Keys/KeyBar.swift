@@ -179,15 +179,18 @@ struct KeyBarDictationToggle: View {
         Button {
             session.toggleDictation()
         } label: {
-            KeyCap(label: Image(systemName: on ? "mic.fill" : "mic")
-                        .font(.title2)
+            KeyCap(label: Text(on ? "Stop" : "Dictate")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 7)
                         .frame(minWidth: 52, minHeight: 44),
                    state: on ? .latched : .off, accent: .nav)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .sensoryFeedback(.impact(weight: .light), trigger: on)
-        .accessibilityLabel(on ? "Stop dictation" : "Dictate")
+        .accessibilityLabel(on ? "Stop dictating text" : "Dictate text")
+        .accessibilityIdentifier("dictateTextControl")
     }
 }
 

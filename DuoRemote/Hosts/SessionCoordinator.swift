@@ -30,6 +30,7 @@ final class SessionCoordinator {
     private(set) var activeHost: Host?
     /// Non-nil → the shell presents `CredentialSheet` for this host.
     var credentialPrompt: Host?
+    var liveMicSetupHost: Host?
     /// Set with `credentialPrompt` when the Mac isn't reached through Tailscale: the address it
     /// resolved to, so the sheet can warn before a password is sent there.
     private(set) var outsideTailscaleAddress: String?
@@ -72,6 +73,7 @@ final class SessionCoordinator {
     @ObservationIgnored private var refusedSaved: Set<UUID> = []
     /// The open connection was checked to go through Tailscale before it started.
     @ObservationIgnored private var activeOverTailscale = false
+    @ObservationIgnored private var activeCheckedAddress: String?
     /// Face ID or the typing is under way: a second tap doesn't type it twice.
     @ObservationIgnored private var typingPassword = false
 
@@ -154,8 +156,70 @@ final class SessionCoordinator {
         active = nil
         activeHost = nil
         activeOverTailscale = false
+        activeCheckedAddress = nil
         setCanTypeSavedPassword(false)
         updateIdleTimer()
+    }
+
+    // MARK: Live microphone
+
+    func liveMicAllowed(for session: VNCSession, hostID: UUID) -> Bool {
+        phase == .active && active === session && activeHost?.id == hostID
+            && store.host(withID: hostID) != nil && !session.isDemo && activeOverTailscale
+            && session.status == .connected && session.canSendInput && !session.dictation.isOn
+            && !session.liveMicBlockedByKnownLock
+    }
+
+    func hasLiveMicLink(for hostID: UUID) async -> Bool {
+        ((try? await store.keychain.get(key: LiveMicDestination.key(for: hostID))) ?? nil) != nil
+    }
+
+    func setLiveMicLink(_ link: LiveMicDestination, for hostID: UUID) async -> Bool {
+        guard store.host(withID: hostID) != nil,
+              let data = try? JSONEncoder().encode(link), let encoded = String(data: data, encoding: .utf8) else {
+            return false
+        }
+        do {
+            try await store.keychain.set(encoded, key: LiveMicDestination.key(for: hostID))
+            if store.host(withID: hostID) == nil {
+                try? await store.keychain.delete(key: LiveMicDestination.key(for: hostID))
+                return false
+            }
+            return true
+        } catch { return false }
+    }
+
+    func removeLiveMicLink(for hostID: UUID) async -> Bool {
+        if activeHost?.id == hostID { active?.liveMic.stop(reason: .pairingRemoved) }
+        do {
+            try await store.keychain.delete(key: LiveMicDestination.key(for: hostID))
+            return true
+        } catch { return false }
+    }
+
+    func startLiveMic(for session: VNCSession, hostID: UUID, openingSkydive: Bool = false) async -> Bool {
+        guard liveMicAllowed(for: session, hostID: hostID),
+              let checkedAddress = activeCheckedAddress,
+              let encoded = (try? await store.keychain.get(key: LiveMicDestination.key(for: hostID))) ?? nil,
+              let saved = try? JSONDecoder().decode(LiveMicDestination.self, from: Data(encoded.utf8)),
+              let link = LiveMicDestination(address: saved.endpoint.absoluteString, token: saved.token),
+              let name = link.endpoint.host,
+              liveMicAllowed(for: session, hostID: hostID), activeCheckedAddress == checkedAddress else { return false }
+        if openingSkydive {
+            guard await session.openSkydiveForLiveMic(),
+                  liveMicAllowed(for: session, hostID: hostID), activeCheckedAddress == checkedAddress,
+                  session.typingBlockedReason == nil, !session.liveMic.isOn else { return false }
+        }
+        session.liveMic.start(destination: link) { [weak self, weak session] in
+            guard let self, let session, self.liveMicAllowed(for: session, hostID: hostID) else { return false }
+            let route = await Tailnet.route(to: name, port: UInt16(link.endpoint.port ?? 443))
+            guard self.liveMicAllowed(for: session, hostID: hostID) else { return false }
+            return route == .tailnet(checkedAddress) && self.activeCheckedAddress == checkedAddress
+        } mayCapture: { [weak self, weak session] in
+            guard let self, let session else { return false }
+            return self.liveMicAllowed(for: session, hostID: hostID) && self.activeCheckedAddress == checkedAddress
+        }
+        return true
     }
 
     // MARK: Typing the saved password
@@ -256,6 +320,7 @@ final class SessionCoordinator {
     /// Every connect, retry and reconnect comes through here, so each one re-checks the route
     /// before a password goes out.
     private func startConnect(_ requested: Host, given: Credentials?, force: Bool = false) {
+        active?.liveMic.stop(reason: .sessionEnded)
         cancelTasks()
         let host = store.host(withID: requested.id) ?? requested
         lookingUpHostID = host.id
@@ -336,6 +401,8 @@ final class SessionCoordinator {
         activeHost = host
         active = session
         activeOverTailscale = overTailscale && blocked == nil
+        activeCheckedAddress = activeOverTailscale ? address : nil
+        session.skydiveShortcutOnAuthenticatedTailnet = activeOverTailscale && !host.allowOutsideTailscale
         session.signedInWithSavedPassword = credentials.map { $0.saved || $0.remembered } ?? false
         checkSavedPassword()
         observe(session)
@@ -423,6 +490,7 @@ final class SessionCoordinator {
         phase = newPhase
         switch newPhase {
         case .background:
+            active?.liveMic.stop(reason: .appBackgrounded)
             retryTask?.cancel()
             retryTask = nil
             guard let session = active, !session.isDemo, let host = activeHost else { break }
@@ -436,6 +504,8 @@ final class SessionCoordinator {
             default:
                 break
             }
+        case .inactive:
+            if active?.liveMic.state == .live { active?.liveMic.stop(reason: .appInactive) }
         case .active:
             if let host = resumeHost {
                 resumeHost = nil
@@ -470,6 +540,7 @@ final class SessionCoordinator {
         credentialPrompt = nil
         activeHost = Host(name: "Demo", hostname: "demo", username: "")
         activeOverTailscale = false
+        activeCheckedAddress = nil
         active = .demo()
         setCanTypeSavedPassword(false)
         updateIdleTimer()

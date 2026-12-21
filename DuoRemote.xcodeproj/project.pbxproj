@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		2E4A6C8E0B1D3F5A7C9E1B3D /* NearbyMacs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F8A0C2E4B6D8F0A2C4E6B8D /* NearbyMacs.swift */; };
+		9CC1025D45884C31B596BFA6 /* LiveMicrophone.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BA8270D770B4DECB71854AC /* LiveMicrophone.swift */; };
 		9C1E5A7B3D2F4E6A8B0C1D2E /* LiveDictation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D7F9A1B3C5E7D9F1A3B5C7D /* LiveDictation.swift */; };
 		0238E8969D494B188570D920 /* Acknowledgements.txt in Resources */ = {isa = PBXBuildFile; fileRef = 65087A897538DB829F566D0C /* Acknowledgements.txt */; };
 		03B7C55969B1D14451440362 /* RemoteCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7D6606F3510C715A2B5F779 /* RemoteCanvasView.swift */; };
@@ -84,6 +85,7 @@
 
 /* Begin PBXFileReference section */
 		6F8A0C2E4B6D8F0A2C4E6B8D /* NearbyMacs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NearbyMacs.swift; sourceTree = "<group>"; };
+		4BA8270D770B4DECB71854AC /* LiveMicrophone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveMicrophone.swift; sourceTree = "<group>"; };
 		5D7F9A1B3C5E7D9F1A3B5C7D /* LiveDictation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveDictation.swift; sourceTree = "<group>"; };
 		038018FA66DF47ABF16F65D6 /* DuoRemote.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DuoRemote.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		0605BB70B86B445EAB32428C /* KeyMapping.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyMapping.swift; sourceTree = "<group>"; };
@@ -275,6 +277,7 @@
 			children = (
 				18655A2EA534C0ED347AB130 /* ConnectionBridge.swift */,
 				48CCB6E3896D50119720786E /* CredentialPolicy.swift */,
+				4BA8270D770B4DECB71854AC /* LiveMicrophone.swift */,
 				5D7F9A1B3C5E7D9F1A3B5C7D /* LiveDictation.swift */,
 				BFFF502B3CD6E4783786B563 /* Diagnostics.swift */,
 				0605BB70B86B445EAB32428C /* KeyMapping.swift */,
@@ -455,6 +458,7 @@
 				864CA9A69362985126D8F856 /* ComposeBox.swift in Sources */,
 				48036388522C75EE9840E66E /* ConnectionBridge.swift in Sources */,
 				943F2130CE2519EE33BF2FC1 /* CredentialPolicy.swift in Sources */,
+				9CC1025D45884C31B596BFA6 /* LiveMicrophone.swift in Sources */,
 				9C1E5A7B3D2F4E6A8B0C1D2E /* LiveDictation.swift in Sources */,
 				B1B95AE30D9DDBFF6E156E4A /* CredentialSheet.swift in Sources */,
 				1113A1B739C44C17220F005A /* DeckEffects.swift in Sources */,

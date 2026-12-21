@@ -113,6 +113,9 @@ final class VNCSession {
     var signedInWithSavedPassword = false
     /// Typing on the Mac as you speak.
     let dictation = LiveDictation()
+    let liveMic = LiveMicrophone()
+    var skydiveShortcutOnAuthenticatedTailnet = false
+    @ObservationIgnored private var skydiveRequestGeneration = 0
     /// Read live, so the Settings switch applies to a session that's already open.
     var popupHelperEnabled: Bool { UserDefaults.standard.object(forKey: "popupHelper") as? Bool ?? true }
     /// Recent connection events (state, auth, framebuffer, clipboard) for the diagnostics sheet.
@@ -267,6 +270,7 @@ final class VNCSession {
     }
 
     func disconnect() {
+        liveMic.stop(reason: .sessionEnded)
         dictation.cancel()
         guard !isDemo else { return }
         userDisconnecting = true
@@ -285,6 +289,7 @@ final class VNCSession {
     }
 
     private func tearDown() {
+        liveMic.stop(reason: .sessionEnded)
         dictation.cancel()
         connection?.delegate = nil
         connection?.disconnect()
@@ -314,6 +319,7 @@ final class VNCSession {
             connection?.delegate = nil
             connection = nil
             bridge = nil
+            liveMic.stop(reason: .sessionEnded)
             gate.connectionEnded()
             invalidatePendingInput()
             dictation.cancel()
@@ -451,8 +457,10 @@ final class VNCSession {
         heldModifiers = []
         // A plain click (from any surface: canvas, deck, key bar), not a drag or a long press.
         if button == .left, let press = leftPress, ProcessInfo.processInfo.systemUptime - press.t < 0.6,
-           press.at.distance(to: pointer) < 2, canSendInput, autoCompose, autoComposeArmed {
-            checkForTextClick()
+           press.at.distance(to: pointer) < 2, canSendInput {
+            if autoCompose, autoComposeArmed {
+                checkForTextClick()
+            }
         }
         leftPress = nil
     }
@@ -485,6 +493,7 @@ final class VNCSession {
     }
 
     func observe() {
+        liveMic.stop(reason: .controlLost)
         gate.observe()
         invalidatePendingInput()
         dictation.cancel()
@@ -492,6 +501,7 @@ final class VNCSession {
 
     /// Starts or stops typing on the Mac as you speak. Starting it takes control.
     func toggleDictation() {
+        liveMic.stop(reason: .dictationStarted)
         if dictation.isOn { dictation.stop(); return }
         guard popup == nil, !macLocked, lockCardClosed || dismissedPopup != nil else { startDictation(); return }
         // A card was hidden: look whether what it was for is still there first.
@@ -548,6 +558,9 @@ final class VNCSession {
         return nil
     }
 
+    /// Hiding the lock card is not evidence that the Mac unlocked.
+    var liveMicBlockedByKnownLock: Bool { macLocked || lockCardClosed }
+
     /// Looks where the screen just changed (still changing included: a dialog sliding in),
     /// now rather than at the next regular look, so a dialog that appeared since then is found
     /// before more is typed. False if it's in the way, or the look couldn't be made.
@@ -570,6 +583,7 @@ final class VNCSession {
 
     /// Drops everything in flight, latched modifiers included.
     func invalidatePendingInput() {
+        skydiveRequestGeneration += 1
         dropPointerInput()
         modifiers.reset()
     }
@@ -1290,6 +1304,17 @@ final class VNCSession {
         return true
     }
 
+    /// This opens the launcher, not Skydive Voice itself. VNC cannot verify what opened.
+    func openSkydiveForLiveMic() async -> Bool {
+        guard !isDemo, skydiveShortcutOnAuthenticatedTailnet, canSendInput,
+              let connection, typingBlockedReason == nil, !liveMic.isOn, !dictation.isOn else { return false }
+        let generation = skydiveRequestGeneration
+        guard await screenClearForTyping(), self.connection === connection,
+              generation == skydiveRequestGeneration, skydiveShortcutOnAuthenticatedTailnet,
+              canSendInput, typingBlockedReason == nil, !liveMic.isOn, !dictation.isOn else { return false }
+        return chord(SkydiveShortcut.launcherModifiers, SkydiveShortcut.launcherKey)
+    }
+
     /// Locks the Mac (Control-Command-Q). The lock card then offers its password.
     @discardableResult
     func lockMac() -> Bool {
@@ -1481,4 +1506,10 @@ private extension VNCConnection {
         keyDown(key)
         keyUp(key)
     }
+}
+
+
+enum SkydiveShortcut {
+    static let launcherModifiers: [VNCKeyCode] = [.control]
+    static let launcherKey: VNCKeyCode = .space
 }

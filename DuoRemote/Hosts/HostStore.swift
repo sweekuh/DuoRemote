@@ -45,6 +45,7 @@ final class HostStore {
         let keychain = keychain
         let id = host.id
         Task {
+            try? await keychain.delete(key: LiveMicDestination.key(for: id))
             do { try await keychain.deletePassword(forHostID: id) } catch {
                 Logger.keychain.error("Couldn't delete a removed Mac's password: \(String(describing: error), privacy: .public)")
             }
@@ -56,7 +57,7 @@ final class HostStore {
     func tidyKeychain(defaults: UserDefaults = .standard) async {
         let flag = "keychainInitialised"
         let freshInstall = !defaults.bool(forKey: flag) && !FileManager.default.fileExists(atPath: fileURL.path)
-        let known = Set(hosts.map(\.id.uuidString))
+        let known = Set(hosts.flatMap { [$0.id.uuidString, LiveMicDestination.key(for: $0.id)] })
         do {
             if freshInstall {
                 try await keychain.deleteAll()

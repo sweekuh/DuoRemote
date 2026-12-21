@@ -178,7 +178,10 @@ struct SessionScreen: View {
             }
             .task { await session.watchForPopups() }
             // The microphone is never left on behind another screen.
-            .onDisappear { session.dictation.cancel() }
+            .onDisappear { session.dictation.cancel(); session.liveMic.stop(reason: .screenClosed) }
+            .onChange(of: session.macLocked) { _, locked in
+                if locked { session.liveMic.stop(reason: .macLocked) }
+            }
             .task(id: passwordSentID) {
                 guard passwordSentID != nil else { return }
                 try? await Task.sleep(for: .seconds(5))
@@ -1053,6 +1056,7 @@ private struct FloatingChrome: View {
     @State private var noticeShown = false
     /// Connected, but no frame for a while.
     @State private var screenStalled = false
+    @State private var controlsHeight: CGFloat = 44
 
     private var waitingForScreen: Bool { session.status == .connected && !session.gate.hasFreshFrame }
 
@@ -1068,22 +1072,15 @@ private struct FloatingChrome: View {
                     // Top leading: clear of the Mac's notifications and menu-bar status items,
                     // which are what this app is mostly for.
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            ControlModePill(session: session)
-                            ZoomButton(session: session)
-                        }
-                        // This corner is where a Mac window's close and minimise buttons often
-                        // are: step aside while the pointer is under it, and let touches through.
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.chromeFrame = $0 }
-                        .opacity(session.pointerUnderChrome ? 0.12 : 1)
-                        .allowsHitTesting(!session.pointerUnderChrome)
-                        .animation(.easeOut(duration: 0.15), value: session.pointerUnderChrome)
+                        sessionControls
+                            .frame(maxWidth: max(region.width - 24, 0), alignment: .leading)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { controlsHeight = $0 }
                         // The card stays put and tappable wherever the pointer goes, and nothing
                         // is inserted above it, so a chip never moves under a finger.
                         let cardWidth = min(420, max(region.width - 24, 0))
                         if let popup = session.popup {
                             PopupCard(session: session, coordinator: coordinator, popup: popup,
-                                      room: CGSize(width: cardWidth, height: region.height - 12 - 52 - 8 - 12))
+                                      room: CGSize(width: cardWidth, height: max(region.height - controlsHeight - 32, 0)))
                                 .frame(maxWidth: cardWidth, alignment: .leading)
                                 .transition(.move(edge: .top).combined(with: .opacity))
                         } else if session.macLocked {
@@ -1096,6 +1093,16 @@ private struct FloatingChrome: View {
                         } else if session.lockCardClosed {
                             HiddenCardPill(text: "Lock screen hidden") { withAnimation(.snappy) { session.showLockCard() } }
                                 .transition(.opacity)
+                        }
+                        if let message = session.liveMic.stopNotice {
+                            HStack {
+                                Text(message).fixedSize(horizontal: false, vertical: true)
+                                Button("Dismiss", action: session.liveMic.dismissStopNotice)
+                            }
+                            .font(.callout)
+                            .padding(8)
+                            .glassEffect(.regular, in: .rect(cornerRadius: 14))
+                            .frame(maxWidth: cardWidth, alignment: .leading)
                         }
                         if session.dictation.state != .off {
                             DictationBar(session: session)
@@ -1178,6 +1185,55 @@ private struct FloatingChrome: View {
             AccessibilityNotification.Announcement(
                 session.gate.controlLost ? "Reconnected to \(name). Observing; tap Control to control it again."
                                          : "Connected to \(name). Observing.").post()
+        }
+    }
+
+    private var controlAndZoom: some View {
+        HStack(spacing: 8) {
+            ControlModePill(session: session)
+            ZoomButton(session: session)
+        }
+        // Keep the original controls out of the way of the Mac’s window buttons. The
+        // microphone’s Stop affordance stays visible irrespective of cursor position.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.chromeFrame = $0 }
+        .opacity(session.pointerUnderChrome ? 0.12 : 1)
+        .allowsHitTesting(!session.pointerUnderChrome)
+        .animation(.easeOut(duration: 0.15), value: session.pointerUnderChrome)
+    }
+
+    private var showVoiceControls: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-qaLiveMicChrome") { return true }
+        #endif
+        return !session.isDemo
+    }
+
+    @ViewBuilder private var sessionControls: some View {
+        if !showVoiceControls {
+            controlAndZoom
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    controlAndZoom
+                    SkydiveLiveMicControl(session: session, coordinator: coordinator)
+                    LiveMicControl(session: session, coordinator: coordinator)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 6) {
+                    controlAndZoom
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            SkydiveLiveMicControl(session: session, coordinator: coordinator)
+                            LiveMicControl(session: session, coordinator: coordinator)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 6) {
+                            SkydiveLiveMicControl(session: session, coordinator: coordinator)
+                            LiveMicControl(session: session, coordinator: coordinator)
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -24,6 +24,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>DuoLiveMicDefaultHost</key>
+	<string>$(DUO_LIVE_MIC_DEFAULT_HOST)</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_rfb._tcp</string>
@@ -33,7 +35,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>DuoComputer connects to Screen Sharing on a Mac on your local network, and finds Macs nearby when you ask it to.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>DuoComputer listens only while you dictate, turns your words into text on this device and types them on your Mac. Audio isn't recorded or kept.</string>
+	<string>DuoComputer turns speech into text on this device in Dictation, or sends live audio to your paired Mac when you turn on Live Mic. DuoComputer does not keep audio.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Dictation turns your words into text on this device, to type on your Mac.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>

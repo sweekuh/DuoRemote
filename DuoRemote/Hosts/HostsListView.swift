@@ -57,6 +57,7 @@ struct HostsListView: View {
                                     connecting: coordinator.lookingUpHostID == host.id,
                                     onConnect: { coordinator.connect(host) },
                                     onEdit: { editor = .edit(host) },
+                                    onLiveMic: { coordinator.liveMicSetupHost = host },
                                     onDelete: { pendingDelete = host }
                                 )
                             }
@@ -259,6 +260,7 @@ private struct HostCard: View {
     let connecting: Bool
     let onConnect: () -> Void
     let onEdit: () -> Void
+    let onLiveMic: () -> Void
     let onDelete: () -> Void
 
     @State private var taps = 0
@@ -314,6 +316,7 @@ private struct HostCard: View {
             Menu {
                 Button("Connect", systemImage: "play.fill", action: onConnect)
                 Button("Edit", systemImage: "pencil", action: onEdit)
+                Button("Set up Live Mic", systemImage: "waveform", action: onLiveMic)
                 Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
             } label: {
                 Image(systemName: "ellipsis")
@@ -329,6 +332,7 @@ private struct HostCard: View {
         .contextMenu {
             Button("Connect", systemImage: "play.fill", action: onConnect)
             Button("Edit", systemImage: "pencil", action: onEdit)
+            Button("Set up Live Mic", systemImage: "waveform", action: onLiveMic)
             Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
         }
     }

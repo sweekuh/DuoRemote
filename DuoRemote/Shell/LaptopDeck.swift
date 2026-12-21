@@ -61,11 +61,18 @@ struct LaptopDeck: View {
                                    on: composeShown) {
                         withAnimation(.snappy) { composeShown.toggle() }
                     }
-                    DeckIconButton(systemImage: session.dictation.isOn ? "mic.fill" : "mic",
-                                   label: session.dictation.isOn ? "Stop dictation" : "Dictate",
-                                   on: session.dictation.isOn) {
-                        session.toggleDictation()
+                    Button(action: session.toggleDictation) {
+                        Text(session.dictation.isOn ? "Stop" : "Dictate")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 7)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(.capsule)
                     }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .accessibilityLabel(session.dictation.isOn ? "Stop dictating text" : "Dictate text")
+                    .accessibilityIdentifier("dictateTextControl")
                 }
             }
             Spacer(minLength: 0)
