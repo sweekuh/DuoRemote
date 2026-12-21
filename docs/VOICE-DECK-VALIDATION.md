@@ -2,7 +2,19 @@
 
 The change is based on the saved paired-Live-Mic/diagnostics baseline, in an isolated worktree. The original working tree, installed receiver, audio settings, signing configuration and phone installation were preserved.
 
-## Build and automated checks
+## Live Mic startup and route checks
+
+Live Mic now checks the input again when the engine opens its input node. An empty activation snapshot may resolve to one identified built-in mic. A transient empty configuration callback can wait for verification only while preparing that mic with the engine stopped. The identity must match before and after engine start. A stop during preparation cancels the pending start.
+
+After startup, a matching current mic cannot rule out an intervening input switch. If the previous route is unavailable, lists no inputs or has ambiguous identity, capture stops and the Voice deck reports which check failed. The system route reason adds context only. A fresh tap is required to restart.
+
+- 29 focused Swift tests passed on macOS using extracted production logic and stand-ins for iOS constants. They include lifecycle, mute, input policy, framing and notice checks.
+- With simulated audio hardware, 13 startup scenarios and 10 focused route cases passed. A separate matrix of 2,772 route callbacks continued in 44 cases where the identities matched and stopped in all 2,728 others. This exercises the observer and teardown code with scripted notifications.
+- The unsigned arm64 iOS Simulator build-for-testing passed. The non-DEBUG Live Mic source passed an arm64 iPhone SDK type-check. The full simulator, UI and forwarding runs below predate this follow-up.
+
+Physical acceptance remains open. First test the built-in mic without screen capture, Continuity audio or a concurrent call. Check sustained speech reception across two requests and verify Stop. If an unexpected stop occurs, note only the exact notice, elapsed time and whether the remote session stayed connected. The notice alone cannot identify which app caused a route event.
+
+## Earlier Voice deck build and automated checks
 
 Xcode 27.3, arm64 iOS 27.2 simulator, disposable iPhone 18 Pro Max clone.
 

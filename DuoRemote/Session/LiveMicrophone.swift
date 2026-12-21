@@ -145,6 +145,10 @@ nonisolated struct LiveMicInputIdentity: Equatable, Sendable {
 
     let ports: [Port]
 
+    var isSingleBuiltInMic: Bool {
+        ports.count == 1 && ports[0].kind == AVAudioSession.Port.builtInMic.rawValue
+    }
+
     init?(ports: [Port]) {
         guard !ports.isEmpty, ports.allSatisfy({ !$0.uid.isEmpty && !$0.kind.isEmpty }),
               Set(ports.map(\.uid)).count == ports.count else { return nil }
@@ -153,15 +157,49 @@ nonisolated struct LiveMicInputIdentity: Equatable, Sendable {
 }
 
 nonisolated enum LiveMicAudioPolicy {
-    static func routeStopReason(captured: LiveMicInputIdentity?, before: LiveMicInputIdentity?,
-                                after: LiveMicInputIdentity?) -> LiveMicLifecycle.StopReason? {
-        guard let captured, let before, let after else { return .audioRouteUnverified }
-        return captured == after && before == after ? nil : .audioRouteChanged
+    typealias StopReason = LiveMicLifecycle.StopReason
+
+    static func startupInput(activated: [LiveMicInputIdentity.Port], atNode: [LiveMicInputIdentity.Port])
+        throws(StopReason) -> LiveMicInputIdentity {
+        // An empty activation snapshot can settle as the engine opens its input node.
+        if activated.isEmpty {
+            guard !atNode.isEmpty else { throw .audioRouteUnverified(.noInput) }
+            guard let input = LiveMicInputIdentity(ports: atNode), input.isSingleBuiltInMic else {
+                throw .audioRouteUnverified(.activation)
+            }
+            return input
+        }
+        guard let input = LiveMicInputIdentity(ports: activated) else { throw .audioRouteUnverified(.activation) }
+        if let reason = inputStopReason(captured: input, after: LiveMicInputIdentity(ports: atNode), check: .activation) {
+            throw reason
+        }
+        return input
     }
 
-    static func configurationStopReason(captured: LiveMicInputIdentity?, after: LiveMicInputIdentity?,
-                                        captureStarted: Bool, engineRunning: Bool) -> LiveMicLifecycle.StopReason? {
-        if let reason = routeStopReason(captured: captured, before: captured, after: after) { return reason }
+    static func inputStopReason(captured: LiveMicInputIdentity, after: LiveMicInputIdentity?,
+                                check: LiveMicLifecycle.InputCheck) -> StopReason? {
+        guard let after else { return .audioRouteUnverified(check) }
+        return captured == after ? nil : .audioRouteChanged
+    }
+
+    static func routeStopReason(captured: LiveMicInputIdentity?, before: [LiveMicInputIdentity.Port]?,
+                                after: LiveMicInputIdentity?, event: AVAudioSession.RouteChangeReason? = nil) -> StopReason? {
+        guard let captured else { return .audioRouteUnverified(.activation) }
+        if let reason = inputStopReason(captured: captured, after: after, check: .current) { return reason }
+        // The current input can match after a switch away and back. A reason alone cannot prove continuity.
+        guard let before else { return .audioRouteUnverified(.previous(.unavailable, event)) }
+        guard let previous = LiveMicInputIdentity(ports: before) else {
+            return .audioRouteUnverified(.previous(before.isEmpty ? .empty : .ambiguous, event))
+        }
+        return previous == captured ? nil : .audioRouteChanged
+    }
+
+    static func configurationStopReason(captured: LiveMicInputIdentity, ports: [LiveMicInputIdentity.Port],
+                                        captureStarted: Bool, engineRunning: Bool) -> StopReason? {
+        // Only defer an empty preparation snapshot. Both engine boundaries still require a match.
+        if !captureStarted && !engineRunning && ports.isEmpty && captured.isSingleBuiltInMic { return nil }
+        if let reason = inputStopReason(captured: captured, after: LiveMicInputIdentity(ports: ports),
+                                        check: captureStarted ? .running : .preparing) { return reason }
         return captureStarted && !engineRunning ? .audioConfigurationChanged : nil
     }
 
@@ -185,8 +223,36 @@ nonisolated struct LiveMicLifecycle {
     private(set) var lastStopReason: StopReason?
     private(set) var generation = 0
 
-    enum StopReason: Equatable, Sendable {
-        case explicitStop, audioInterruption, audioRouteChanged, audioRouteUnverified, audioConfigurationChanged
+    enum PreviousInputIssue: String, Sendable {
+        case unavailable = "The previous audio route was unavailable."
+        case empty = "The previous audio route listed no inputs."
+        case ambiguous = "The previous microphone identity was ambiguous."
+
+        func detail(for event: AVAudioSession.RouteChangeReason?) -> String {
+            let label: String
+            switch event {
+            case .categoryChange: label = "Audio category changed"
+            case .routeConfigurationChange: label = "Route configuration changed"
+            case .newDeviceAvailable: label = "New audio device available"
+            case .oldDeviceUnavailable: label = "Prior audio device unavailable"
+            case .override: label = "Audio route overridden"
+            case .wakeFromSleep: label = "Phone woke from sleep"
+            case .noSuitableRouteForCategory: label = "No suitable audio route"
+            case .unknown: label = "Route cause unknown"
+            case nil: label = "Route reason unavailable"
+            @unknown default: label = "Route cause unknown"
+            }
+            return rawValue + " " + label + "."
+        }
+    }
+
+    enum InputCheck: Equatable, Sendable {
+        case noInput, activation, preparing, prepared, started, current, running
+        case previous(PreviousInputIssue, AVAudioSession.RouteChangeReason?)
+    }
+
+    enum StopReason: Error, Equatable, Sendable {
+        case explicitStop, audioInterruption, audioRouteChanged, audioRouteUnverified(InputCheck), audioConfigurationChanged
         case sessionEnded, controlLost, appInactive, appBackgrounded, macLocked, screenClosed
         case pairingRemoved, dictationStarted, eligibilityLost, permissionDenied, audioUnavailable
         case receiverNotReady, receiverMessageUnexpected, receiverHandshakeTimedOut
@@ -211,7 +277,14 @@ nonisolated struct LiveMicLifecycle {
             case .explicitStop: return nil
             case .audioInterruption: detail = "iPhone audio was interrupted."
             case .audioRouteChanged: detail = "The iPhone microphone input changed."
-            case .audioRouteUnverified: detail = "The iPhone microphone input could not be verified."
+            case .audioRouteUnverified(.noInput): detail = "The iPhone reported no microphone input at startup."
+            case .audioRouteUnverified(.activation): detail = "The iPhone couldn’t identify a stable microphone input at startup."
+            case .audioRouteUnverified(.preparing): detail = "The iPhone couldn’t identify the mic while preparing audio."
+            case .audioRouteUnverified(.prepared): detail = "The iPhone couldn’t identify the mic before the engine started."
+            case .audioRouteUnverified(.started): detail = "The iPhone couldn’t identify the mic after the engine started."
+            case let .audioRouteUnverified(.previous(issue, event)): detail = issue.detail(for: event)
+            case .audioRouteUnverified(.current): detail = "The iPhone didn’t identify the current microphone input."
+            case .audioRouteUnverified(.running): detail = "The iPhone couldn’t identify the mic during audio reconfiguration."
             case .audioConfigurationChanged: detail = "The iPhone audio engine stopped."
             case .sessionEnded: detail = "The remote session ended."
             case .controlLost: detail = "Control was turned off."
@@ -412,7 +485,7 @@ nonisolated struct LiveMicLifecycle {
             do {
                 try startAudio(feeding: sink, current: current)
             } catch {
-                let reason = (error as? CaptureError)?.stopReason ?? .audioUnavailable
+                let reason = (error as? StopReason) ?? .audioUnavailable
                 end(.failed("Live microphone stopped. Tap to start again."), reason: reason, current: current)
                 return
             }
@@ -444,10 +517,14 @@ nonisolated struct LiveMicLifecycle {
 
     private func isCurrent(_ current: Int) -> Bool { lifecycle.isCurrent(current) && !Task.isCancelled }
 
-    nonisolated private static func inputIdentity(_ route: AVAudioSessionRouteDescription) -> LiveMicInputIdentity? {
-        LiveMicInputIdentity(ports: route.inputs.map {
+    nonisolated private static func inputPorts(_ route: AVAudioSessionRouteDescription) -> [LiveMicInputIdentity.Port] {
+        route.inputs.map {
             .init(uid: $0.uid, kind: $0.portType.rawValue, dataSourceID: $0.selectedDataSource?.dataSourceID.intValue)
-        })
+        }
+    }
+
+    nonisolated private static func inputIdentity(_ route: AVAudioSessionRouteDescription) -> LiveMicInputIdentity? {
+        LiveMicInputIdentity(ports: inputPorts(route))
     }
 
     private func startAudio(feeding sink: AsyncStream<TimedMicFrame>.Continuation, current: Int) throws {
@@ -465,13 +542,14 @@ nonisolated struct LiveMicLifecycle {
         try audio.setPreferredIOBufferDuration(0.02)
         try audio.setActive(true)
         audioSessionActive = true
-        guard let capturedInput = Self.inputIdentity(audio.currentRoute) else {
-            throw CaptureError.route(.audioRouteUnverified)
-        }
+        let activated = Self.inputPorts(audio.currentRoute)
         let engine = AVAudioEngine()
         let node = engine.inputNode
         let from = node.outputFormat(forBus: 0)
-        guard let converter = MicConverter(from: from) else { throw CaptureError.unavailable }
+        let capturedInput = try LiveMicAudioPolicy.startupInput(
+            activated: activated, atNode: Self.inputPorts(audio.currentRoute)
+        )
+        guard let converter = MicConverter(from: from) else { throw StopReason.audioUnavailable }
         node.installTap(onBus: 0, bufferSize: AVAudioFrameCount(max(1, min(4096, from.sampleRate / 50))),
                         format: from) { @Sendable buffer, _ in converter.receive(buffer, feeding: sink) }
         self.engine = engine
@@ -487,12 +565,14 @@ nonisolated struct LiveMicLifecycle {
             },
             center.addObserver(forName: AVAudioSession.routeChangeNotification, object: audio, queue: .main) { [weak self] notification in
                 let previous = (notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)
-                    .flatMap(Self.inputIdentity)
+                    .map(Self.inputPorts)
+                let event = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)
+                    .flatMap { AVAudioSession.RouteChangeReason(rawValue: $0.uintValue) }
                 MainActor.assumeIsolated {
                     guard let self, self.lifecycle.isCurrent(current),
                           let reason = LiveMicAudioPolicy.routeStopReason(
                         captured: capturedInput, before: previous,
-                        after: Self.inputIdentity(audio.currentRoute)
+                        after: Self.inputIdentity(audio.currentRoute), event: event
                     ) else { return }
                     self.end(.off, reason: reason, current: current)
                 }
@@ -501,7 +581,7 @@ nonisolated struct LiveMicLifecycle {
                 MainActor.assumeIsolated {
                     guard let self, self.lifecycle.isCurrent(current),
                           let reason = LiveMicAudioPolicy.configurationStopReason(
-                        captured: capturedInput, after: Self.inputIdentity(audio.currentRoute),
+                        captured: capturedInput, ports: Self.inputPorts(audio.currentRoute),
                         captureStarted: self.state == .live,
                         engineRunning: engine?.isRunning == true
                     ) else { return }
@@ -510,11 +590,20 @@ nonisolated struct LiveMicLifecycle {
             },
         ]
         engine.prepare()
+        // A synchronous notification may have already ended this attempt and removed the tap.
+        guard isCurrent(current) else { throw CancellationError() }
+        if let reason = LiveMicAudioPolicy.inputStopReason(
+            captured: capturedInput, after: Self.inputIdentity(audio.currentRoute), check: .prepared
+        ) { throw reason }
         try engine.start()
-        guard engine.isRunning else { throw CaptureError.unavailable }
-        if let reason = LiveMicAudioPolicy.routeStopReason(
-            captured: capturedInput, before: capturedInput, after: Self.inputIdentity(audio.currentRoute)
-        ) { throw CaptureError.route(reason) }
+        guard isCurrent(current) else {
+            engine.stop()
+            throw CancellationError()
+        }
+        guard engine.isRunning else { throw StopReason.audioUnavailable }
+        if let reason = LiveMicAudioPolicy.inputStopReason(
+            captured: capturedInput, after: Self.inputIdentity(audio.currentRoute), check: .started
+        ) { throw reason }
     }
 
     private func end(_ next: State, reason: StopReason, current: Int? = nil) {
@@ -539,16 +628,5 @@ nonisolated struct LiveMicLifecycle {
         engine = nil
         if audioSessionActive { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
         audioSessionActive = false
-    }
-
-    private enum CaptureError: Error {
-        case unavailable, route(StopReason)
-
-        var stopReason: StopReason {
-            switch self {
-            case .unavailable: .audioUnavailable
-            case let .route(reason): reason
-            }
-        }
     }
 }
