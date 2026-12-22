@@ -6,10 +6,10 @@ Voice is a deck beside Trackpad and Keyboard. Opening the deck never starts capt
 
 1. On a saved Mac, choose **… → Set up Live Mic**, paste its private receiver token and save. Setup can be completed without connecting and survives switching apps. **Saved · not tested** is not a claim of receiver or Skydive readiness.
 2. Connect through Tailscale, wait for the screen and choose Control. Voice explains missing pairing, Observe, known lock, pop-up and Dictate prerequisites. Selecting Control or unlocking never starts audio.
-3. **Skydive + Live Mic** prepares the launcher. Confirm Control–Space is the owner's shortcut, or open Skydive manually. The shortcut toggles the launcher and might hide it; it is never automatically retried. Select the microphone in Skydive at the top of the Mac screen. Once Voice is active, tap **Start Live Mic** in Duo. **Back to Voice options** returns to the launcher choices without pressing another shortcut.
+3. **Skydive + Live Mic** prepares the launcher. Confirm Control–Space is the owner's shortcut, or open Skydive manually. The shortcut toggles the launcher and might hide it; it is never automatically retried. Select the microphone in Skydive at the top of the Mac screen. Once Voice is active, tap **Start Live Mic** in Distant Tap. **Back to Voice options** returns to the launcher choices without pressing another shortcut.
 4. **Live Mic only** starts just the audio transport. Both paths wait for the authenticated receiver's ready message before capture. The transport-start API has no launcher argument or dictation fallback.
 
-This is phone-to-Mac input only. DuoComputer supplies no return audio; read replies on the Mac screen. Mac setup still needs a dedicated virtual audio device, private receiver and correct Skydive input. A saved phone token or VNC connection does not establish those prerequisites. Do not change system audio preferences automatically.
+This is phone-to-Mac input only. Distant Tap supplies no return audio; read replies on the Mac screen. Mac setup still needs a dedicated virtual audio device, private receiver and correct Skydive input. A saved phone token or VNC connection does not establish those prerequisites. Do not change system audio preferences automatically.
 
 ## Mute, Stop and recovery
 

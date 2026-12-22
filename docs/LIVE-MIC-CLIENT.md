@@ -1,4 +1,4 @@
-# DuoComputer Live Mic
+# Distant Tap Live Mic
 
 Live Mic sends iPhone audio to this saved Mac's private receiver. Generic Dictate remains a separate text tool. Installing the iOS app alone does not provide the receiver, virtual microphone or Skydive input selection.
 

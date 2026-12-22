@@ -1,6 +1,6 @@
-# Security
+# Distant Tap security
 
-Please report security problems privately, using GitHub's **Report a vulnerability** button on the repository's **Security** tab, rather than in a public issue.
+Please report security problems privately to the Distant Tap maintainer. If **Report a vulnerability** is available on this fork’s **Security** tab, use it. Keep sensitive details out of public issues, screenshots and pull requests.
 
 Include what you found, how to reproduce it, and what an attacker could do with it. This is a spare-time project, so there's no bounty and response times vary, but reports are taken seriously.
 

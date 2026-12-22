@@ -1,9 +1,21 @@
 import Testing
 import CoreGraphics
+import UIKit
 @testable import DuoRemote
 
 struct ShellTests {
     let bar = CGRect(x: 0, y: 0, width: 874, height: 56)
+
+    @MainActor @Test func appBrandIsPackaged() throws {
+        let info = try #require(Bundle.main.infoDictionary)
+        #expect(info["CFBundleDisplayName"] as? String == "Distant Tap")
+        #expect(info["CFBundleName"] as? String == AppInfo.name)
+        #expect(UIImage(named: "TapMark") != nil)
+        for key in ["NSFaceIDUsageDescription", "NSLocalNetworkUsageDescription", "NSMicrophoneUsageDescription"] {
+            let reason = try #require(info[key] as? String)
+            #expect(reason.contains(AppInfo.name))
+        }
+    }
 
     @Test func noFoldMeansWholeBar() {
         #expect(FoldSplit.decide(bar: bar, fold: nil) == nil)

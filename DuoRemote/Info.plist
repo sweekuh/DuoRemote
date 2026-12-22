@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>DuoComputer</string>
+	<string>$(APP_DISPLAY_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -15,11 +15,11 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>DuoComputer</string>
+	<string>$(APP_DISPLAY_NAME)</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
@@ -31,13 +31,13 @@
 		<string>_rfb._tcp</string>
 	</array>
 	<key>NSFaceIDUsageDescription</key>
-	<string>DuoComputer asks for Face ID before it types your Mac's saved password on the Mac.</string>
+	<string>Confirm with Face ID before $(APP_DISPLAY_NAME) types your saved password on your Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>DuoComputer connects to Screen Sharing on a Mac on your local network, and finds Macs nearby when you ask it to.</string>
+	<string>$(APP_DISPLAY_NAME) uses your local network to find nearby Macs and connect to Screen Sharing.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>DuoComputer turns speech into text on this device in Dictation, or sends live audio to your paired Mac when you turn on Live Mic. DuoComputer does not keep audio.</string>
+	<string>Dictate turns speech into text on this device. Live Mic sends audio to your paired Mac when you start it. $(APP_DISPLAY_NAME) doesn’t save recordings.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Dictation turns your words into text on this device, to type on your Mac.</string>
+	<string>Dictate transcribes speech on this device so you can type on your Mac by speaking.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchScreen</key>

@@ -1,5 +1,6 @@
 // Signing. Set your team and a unique bundle ID in Xcode (Signing & Capabilities), or in
 // Config/Local.xcconfig, which git ignores.
+APP_DISPLAY_NAME = Distant Tap
 DEVELOPMENT_TEAM =
 APP_BUNDLE_ID = com.example.duoremote
 
