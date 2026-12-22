@@ -2054,6 +2054,25 @@ struct SkydiveShortcutTests {
 
 
 struct VoicePreparationTests {
+    @Test func pendingDictationCannotCrossStopObserveOrVoicePreparation() throws {
+        var flow = VoicePreparation()
+        let old = flow.dictationTicket(intent: 0)
+        #expect(flow.accepts(old, intent: 0))
+        #expect(!flow.accepts(old, intent: 1))
+        flow.cancel()
+        #expect(!flow.accepts(old, intent: 0))
+        let next = flow.dictationTicket(intent: 1)
+        let started = flow.begin()
+        let opening = try #require(started)
+        #expect(!flow.accepts(next, intent: 1))
+        #expect(!flow.accepts(flow.dictationTicket(intent: 1), intent: 1))
+        flow.finish(opening, opened: true)
+        #expect(!flow.accepts(next, intent: 1))
+        flow.cancel()
+        #expect(!flow.accepts(next, intent: 1))
+        #expect(flow.accepts(flow.dictationTicket(intent: 2), intent: 2))
+    }
+
     @Test func aDoubleTapAndRetryCannotToggleTheLauncherTwice() throws {
         var flow = VoicePreparation()
         let ticketValue = flow.begin()
@@ -2085,6 +2104,47 @@ struct VoicePreparationTests {
 
 @MainActor
 struct PhoneMicMuteTests {
+    @Test func openingVoiceRevokesDelayedDictateWithoutSendingAnotherShortcut() throws {
+        let session = VNCSession.demo()
+        let intent = session.liveMic.intentGeneration
+        let ticket = session.voicePreparation.dictationTicket(intent: intent)
+        session.enterVoiceDeck()
+        #expect(!session.voicePreparation.accepts(ticket, intent: intent))
+        let started = session.voicePreparation.begin()
+        let opening = try #require(started)
+        session.voicePreparation.finish(opening, opened: true)
+        session.enterVoiceDeck()
+        #expect(session.voicePreparation.stage == .ready)
+        #expect(!session.liveMic.isOn)
+        #expect(!session.dictation.isOn)
+    }
+
+    @Test func inactiveDuringReceiverLookupRevokesTheStartEvenWithAPendingPermissionCallback() {
+        let session = VNCSession.demo()
+        let intent = session.liveMic.intentGeneration
+        session.voicePermissionGeneration = intent
+        session.suspendVoiceInput()
+        #expect(session.voicePermissionPending)
+        session.voiceStartGeneration = intent
+        session.suspendVoiceInput()
+        #expect(!session.voicePermissionPending)
+        #expect(!session.voiceStartPending)
+        #expect(session.liveMic.intentGeneration != intent)
+        #expect(!session.liveMic.isOn)
+    }
+
+    @Test func pendingLiveMicBlocksDictationBeforePermissionOrCapture() {
+        let session = VNCSession.demo()
+        session.voicePermissionGeneration = session.liveMic.intentGeneration
+        session.toggleDictation()
+        #expect(session.dictation.state == .off)
+        #expect(session.toast?.text == "Stop Live Mic before using Dictate.")
+        session.voicePermissionGeneration = nil
+        session.voiceStartGeneration = session.liveMic.intentGeneration
+        session.toggleDictation()
+        #expect(session.dictation.state == .off)
+    }
+
     @Test func stopInvalidatesPreflightEvenBeforeCaptureStarts() {
         let mic = LiveMicrophone()
         let intent = mic.intentGeneration

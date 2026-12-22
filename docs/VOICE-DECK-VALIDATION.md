@@ -2,6 +2,10 @@
 
 The change is based on the saved paired-Live-Mic/diagnostics baseline, in an isolated worktree. The original working tree, installed receiver, audio settings, signing configuration and phone installation were preserved.
 
+## Dictation and Voice handoff
+
+A delayed hidden-card check could resume Dictate after Observe and request Control again. The same check could run during a Live Mic start. Cancelling after Dictate Stop also left the final phrase eligible to type. A host replay of the session methods with simulated screen reads and microphone state reproduced all three failures. The fixed replay passed 11 cases, including a normal Dictate start, cancellation of unfinished text and inactivity during receiver lookup. The focused Swift suite passed 35 tests. These checks do not simulate the actual speech recognizer or verify Skydive mode.
+
 ## Continuous audio and receiver limits
 
 The iOS SDK documents 100–400 ms buffers for the audio tap. At 100 ms a callback can contain five 20 ms wire frames. Sending these together exceeded the receiver's four-frame burst allowance. The client now requests 100 ms buffers and spaces messages on a monotonic clock. It keeps the six-frame queue and 120 ms expiry, checks eligibility before each send and drops stale audio after a stall. No synthetic silence or automatic retries are used in production.

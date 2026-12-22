@@ -6,7 +6,7 @@ Voice is a deck beside Trackpad and Keyboard. Opening the deck never starts capt
 
 1. On a saved Mac, choose **… → Set up Live Mic**, paste its private receiver token and save. Setup can be completed without connecting and survives switching apps. **Saved · not tested** is not a claim of receiver or Skydive readiness.
 2. Connect through Tailscale, wait for the screen and choose Control. Voice explains missing pairing, Observe, known lock, pop-up and Dictate prerequisites. Selecting Control or unlocking never starts audio.
-3. **Skydive + Live Mic** prepares the launcher. Confirm Control–Space is the owner's shortcut, or open Skydive manually. The shortcut toggles the launcher and might hide it; it is never automatically retried. Choose Voice on the Mac, then explicitly tap **Start Live Mic**.
+3. **Skydive + Live Mic** prepares the launcher. Confirm Control–Space is the owner's shortcut, or open Skydive manually. The shortcut toggles the launcher and might hide it; it is never automatically retried. Select the microphone in Skydive at the top of the Mac screen. Once Voice is active, tap **Start Live Mic** in Duo. **Back to Voice options** returns to the launcher choices without pressing another shortcut.
 4. **Live Mic only** starts just the audio transport. Both paths wait for the authenticated receiver's ready message before capture. The transport-start API has no launcher argument or dictation fallback.
 
 This is phone-to-Mac input only. DuoComputer supplies no return audio; read replies on the Mac screen. Mac setup still needs a dedicated virtual audio device, private receiver and correct Skydive input. A saved phone token or VNC connection does not establish those prerequisites. Do not change system audio preferences automatically.
@@ -20,6 +20,12 @@ This is phone-to-Mac input only. DuoComputer supplies no return audio; read repl
 Skydive may still be listening through another microphone or working after phone mute/Stop. Background listening may count toward usage. Use its visible microphone or Stop control on the Mac; the in-deck help explains the distinction. No blind Command-D, Escape sequence, remote mute, or listening-state claim is added.
 
 Observe, known lock, remote-session loss, background, host changes and audio boundaries keep capture off. Existing typed stop diagnostics are shown inside Voice; other decks show a compact Details entry. Generic **Dictate** stays in Keyboard, types text independently and requires an explicit switch from Live Mic.
+
+## Switching from Dictate
+
+A hidden dialog or lock can delay a Dictate request. Opening Voice, Stop, Observe and session changes invalidate that request. If Dictate is already listening, **Cancel Dictate** discards unfinished text. The regular Dictate Stop button still lets an already spoken phrase finish while you stay in Dictate. Starting Live Mic or preparing Skydive revokes unsent text and Live Mic waits for the shared audio session to be released.
+
+The permission prompt alone can temporarily interrupt the foreground check. Losing the active screen during a receiver lookup cancels the start. Switching to Voice never presses Command-D, places text, or starts the mic automatically.
 
 ## Layout
 

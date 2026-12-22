@@ -225,6 +225,9 @@ final class SessionCoordinator {
             if liveMicRequests[hostID] == intent { liveMicRequests[hostID] = nil }
             if session.voiceStartGeneration == intent { session.voiceStartGeneration = nil }
         }
+        session.dictation.cancel()
+        await LiveDictation.waitForAudioRelease()
+        guard session.liveMic.intentGeneration == intent else { return false }
         let stored = try? await store.keychain.get(key: LiveMicDestination.key(for: hostID))
         guard session.liveMic.intentGeneration == intent else { return false }
         guard liveMicAllowed(for: session, hostID: hostID), activeCheckedAddress == checkedAddress else {
@@ -518,6 +521,7 @@ final class SessionCoordinator {
         phase = newPhase
         switch newPhase {
         case .background:
+            active?.dictation.cancel()
             active?.liveMic.stop(reason: .appBackgrounded)
             active?.cancelVoicePreparation()
             retryTask?.cancel()
@@ -534,10 +538,7 @@ final class SessionCoordinator {
                 break
             }
         case .inactive:
-            if let active, !active.voicePermissionPending {
-                if active.liveMic.hasSession || active.voiceStartPending { active.liveMic.stop(reason: .appInactive) }
-                active.cancelVoicePreparation()
-            }
+            active?.suspendVoiceInput()
         case .active:
             if let host = resumeHost {
                 resumeHost = nil

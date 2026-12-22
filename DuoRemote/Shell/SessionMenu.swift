@@ -421,12 +421,17 @@ struct VoiceDeck: View {
         } else if session.typingBlockedReason != nil {
             Text("Answer the Mac’s pop-up before preparing Voice.").font(.callout)
         } else if session.dictation.isOn {
-            Text("Dictate types text. Stop dictation before starting Live Mic.").font(.callout)
+            Text("Dictate is typing on the Mac. Cancel to discard any unfinished phrase before using Voice.").font(.callout)
+            Button("Cancel Dictate", action: session.dictation.cancel).frame(minHeight: 44)
         } else if session.voicePreparation.stage == .ready {
-            Text("Choose Voice on the Mac, then tap Start Live Mic. Opening the launcher does not establish listening.").font(.callout)
+            Text("Select the microphone in Skydive at the top of your Mac screen. Once Skydive is in Voice mode, start Live Mic here.").font(.callout)
             Button("Start Live Mic") { start() }.frame(minHeight: 44).accessibilityIdentifier("startLiveMic")
+            Button("Back to Voice options") {
+                session.cancelVoicePreparation()
+                problem = nil
+            }.frame(minHeight: 44)
         } else {
-            Text("Receiver saved · not tested in this session.").font(.caption).foregroundStyle(.secondary)
+            Text("Open Skydive first. If it’s already listening, choose Live Mic only. Dictate types text.").font(.callout)
             Button("Skydive + Live Mic") { confirmLauncher = true }.frame(minHeight: 44)
                 .accessibilityIdentifier("prepareSkydiveVoice")
             Button("Live Mic only") { start() }.frame(minHeight: 44)
@@ -450,7 +455,9 @@ struct VoiceDeck: View {
     }
 
     private func prepare(openLauncher: Bool) {
-        guard let ticket = session.voicePreparation.begin() else { return }
+        guard !session.dictation.isOn, !working, let ticket = session.voicePreparation.begin() else { return }
+        problem = nil
+        session.dictation.cancel()
         let intent = session.liveMic.intentGeneration
         Task {
             guard session.voicePreparation.generation == ticket,
@@ -459,7 +466,7 @@ struct VoiceDeck: View {
             let opened: Bool
             if openLauncher { opened = await session.openSkydiveForLiveMic() }
             else { opened = session.canSendInput && !session.liveMicBlockedByKnownLock }
-            guard session.liveMic.intentGeneration == intent else { return }
+            guard session.liveMic.intentGeneration == intent, session.voicePreparation.generation == ticket else { return }
             session.voicePreparation.finish(ticket, opened: opened)
             if !opened { problem = "Skydive could not open. Choose Live Mic only to send audio without the shortcut." }
         }
@@ -467,7 +474,8 @@ struct VoiceDeck: View {
 
     private func start() {
         guard let host = coordinator.activeHost, !session.voicePermissionPending,
-              !session.voiceStartPending, !session.liveMic.isOn else { return }
+              !session.voiceStartPending, !session.liveMic.isOn, !session.dictation.isOn else { return }
+        session.dictation.cancel()
         problem = nil
         let intent = session.liveMic.intentGeneration
         session.voicePermissionGeneration = intent
@@ -478,6 +486,8 @@ struct VoiceDeck: View {
             guard session.liveMic.intentGeneration == intent else { return }
             let permitted = await session.liveMic.preparePermissionForExplicitStart()
             guard session.liveMic.intentGeneration == intent else { return }
+            // Only the system permission prompt can temporarily make the app inactive.
+            session.voicePermissionGeneration = nil
             guard permitted else {
                 problem = "Allow microphone access in Settings, then tap Start Live Mic again. Nothing was captured."
                 return

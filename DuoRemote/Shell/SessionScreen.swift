@@ -123,6 +123,7 @@ struct SessionScreen: View {
                 }
             }
             .onChange(of: deckMode) { _, mode in
+                if mode == .voice { session.enterVoiceDeck() }
                 keyboardShown = mode == .keyboard
                 if mode != .keyboard { UIApplication.shared.dismissKeyboard(); composeShown = false }
             }
@@ -197,7 +198,11 @@ struct SessionScreen: View {
                 session.liveMic.stop(reason: .screenClosed)
             }
             .onChange(of: session.macLocked) { _, locked in
-                if locked { session.cancelVoicePreparation(); session.liveMic.stop(reason: .macLocked) }
+                if locked {
+                    session.cancelVoicePreparation()
+                    session.dictation.cancel()
+                    session.liveMic.stop(reason: .macLocked)
+                }
             }
             .task(id: passwordSentID) {
                 guard passwordSentID != nil else { return }
