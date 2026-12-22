@@ -68,12 +68,15 @@ final class LiveDictation {
         if case .failed = state { state = .off }
     }
 
-    private func end(typingWhatWasSaid: Bool) {
+    private func end(typingWhatWasSaid: Bool, notice: String? = nil) {
         // Stop can leave a final transcript in flight even though capture is off.
         // A later cancellation must revoke that pending text as well.
         guard isOn || (finishingTypes && !typingWhatWasSaid) else { return }
-        if isOn { stopAudio() }
-        state = .off
+        // When only the last phrase was pending, a notice already showing stays up.
+        if isOn {
+            stopAudio()
+            state = notice.map(State.failed) ?? .off
+        }
         hearing = ""
         let analyzer = self.analyzer
         self.analyzer = nil
@@ -170,17 +173,27 @@ final class LiveDictation {
     /// Live Mic shares the iOS audio session. Drain any queued Dictate teardown first.
     static func waitForAudioRelease() async { await Microphone.drain() }
 
-    /// A call, Siri, or a change of microphone (AirPods) stops the engine: end cleanly instead
-    /// of showing "Listening" over a dead microphone.
+    /// A call, Siri, or a change of microphone (AirPods) stops the engine: end and say why, instead
+    /// of showing "Listening" over a dead microphone. What was already said is still typed.
     private func watchForInterruptions(_ engine: AVAudioEngine) {
         let centre = NotificationCenter.default
         let current = generation
         observers = [
-            centre.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { if self?.generation == current { self?.stop() } }
+            centre.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
+                let type = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
+                MainActor.assumeIsolated {
+                    guard let self, self.generation == current,
+                          let notice = DictationAudioPolicy.interruptionNotice(type: type) else { return }
+                    self.end(typingWhatWasSaid: true, notice: notice)
+                }
             },
-            centre.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { if self?.generation == current { self?.stop() } }
+            centre.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self, weak engine] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.generation == current,
+                          let notice = DictationAudioPolicy.configurationNotice(engineRunning: engine?.isRunning == true)
+                    else { return }
+                    self.end(typingWhatWasSaid: true, notice: notice)
+                }
             },
         ]
     }
@@ -203,6 +216,19 @@ final class LiveDictation {
         input?.finish()
         input = nil
         Microphone.deactivate()
+    }
+}
+
+/// Which audio events end dictation, and what the phone says when they do.
+nonisolated enum DictationAudioPolicy {
+    static func interruptionNotice(type: UInt?) -> String? {
+        // The end of a call or Siri says nothing about a session started since.
+        type == AVAudioSession.InterruptionType.ended.rawValue
+            ? nil : "Another app or a call took the microphone. Tap Dictate to go on."
+    }
+
+    static func configurationNotice(engineRunning: Bool) -> String? {
+        engineRunning ? nil : "The iPhone's audio changed, so dictation stopped. Tap Dictate to go on."
     }
 }
 

@@ -1471,6 +1471,39 @@ struct LiveMicAudioPolicyTests {
         }
     }
 
+    @Test func runningBuiltInMicSurvivesARouteUpdateWithoutHistory() throws {
+        let selected = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        let other = try #require(LiveMicInputIdentity(ports: [external]))
+        func reason(_ captured: LiveMicInputIdentity, before: [LiveMicInputIdentity.Port]?, after: LiveMicInputIdentity?,
+                    _ event: AVAudioSession.RouteChangeReason?, running: Bool = true) -> LiveMicLifecycle.StopReason? {
+            LiveMicAudioPolicy.routeStopReason(captured: captured, before: before, after: after,
+                                               event: event, engineRunning: running)
+        }
+        for event in [AVAudioSession.RouteChangeReason.categoryChange, .routeConfigurationChange] {
+            for ports in [nil, []] as [[LiveMicInputIdentity.Port]?] {
+                #expect(reason(selected, before: ports, after: selected, event) == nil)
+                #expect(reason(selected, before: ports, after: selected, event, running: false) != nil)
+                #expect(reason(selected, before: ports, after: other, event) == .audioRouteChanged)
+                #expect(reason(selected, before: ports, after: nil, event) == .audioRouteUnverified(.current))
+                #expect(reason(other, before: ports, after: other, event) != nil)
+            }
+            #expect(reason(selected, before: [external], after: selected, event) == .audioRouteChanged)
+            #expect(reason(selected, before: [builtIn, builtIn], after: selected, event) != nil)
+        }
+        for event in [nil, .newDeviceAvailable, .oldDeviceUnavailable, .unknown, .override] as [AVAudioSession.RouteChangeReason?] {
+            #expect(reason(selected, before: [], after: selected, event) != nil)
+        }
+    }
+
+    @Test func dictationEndsOnlyWhenTheMicrophoneIsLostAndSaysWhy() {
+        typealias Kind = AVAudioSession.InterruptionType
+        #expect(DictationAudioPolicy.interruptionNotice(type: Kind.began.rawValue) != nil)
+        #expect(DictationAudioPolicy.interruptionNotice(type: Kind.ended.rawValue) == nil)
+        #expect(DictationAudioPolicy.interruptionNotice(type: nil) != nil)
+        #expect(DictationAudioPolicy.configurationNotice(engineRunning: true) == nil)
+        #expect(DictationAudioPolicy.configurationNotice(engineRunning: false) != nil)
+    }
+
     @Test func openingErrorsIdentifyTheFailedStepWithoutServerText() {
         typealias Reason = LiveMicLifecycle.StopReason
         #expect(Reason.openingFailure(status: 401, closeCode: .invalid, error: nil) == .receiverUnauthorized)

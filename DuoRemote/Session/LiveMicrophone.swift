@@ -199,12 +199,14 @@ nonisolated enum LiveMicAudioPolicy {
 
     static func routeStopReason(captured: LiveMicInputIdentity?, before: [LiveMicInputIdentity.Port]?,
                                 after: LiveMicInputIdentity?, event: AVAudioSession.RouteChangeReason? = nil,
-                                settlingBeforeStart: Bool = false) -> StopReason? {
+                                settlingBeforeStart: Bool = false, engineRunning: Bool = false) -> StopReason? {
         guard let captured else { return .audioRouteUnverified(.activation) }
         if let reason = inputStopReason(captured: captured, after: after, check: .current) { return reason }
         // Activating .record can report a prior output-only route. Before the engine starts,
         // verify the built-in input again at both engine boundaries instead of inferring a switch.
-        if settlingBeforeStart, captured.isSingleBuiltInMic, before?.isEmpty != false,
+        // Later, iOS can still send these two events without history. A changed input stops the
+        // engine, so one still running on the same built-in mic is enough to carry on.
+        if settlingBeforeStart || engineRunning, captured.isSingleBuiltInMic, before?.isEmpty != false,
            event == .categoryChange || event == .routeConfigurationChange { return nil }
         // The current input can match after a switch away and back. A reason alone cannot prove continuity.
         guard let before else { return .audioRouteUnverified(.previous(.unavailable, event)) }
@@ -636,11 +638,13 @@ nonisolated struct LiveMicLifecycle {
                 let event = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)
                     .flatMap { AVAudioSession.RouteChangeReason(rawValue: $0.uintValue) }
                 MainActor.assumeIsolated {
-                    guard let self, self.lifecycle.isCurrent(current),
-                          let reason = LiveMicAudioPolicy.routeStopReason(
+                    guard let self, self.lifecycle.isCurrent(current) else { return }
+                    let running = self.engine?.isRunning == true
+                    guard let reason = LiveMicAudioPolicy.routeStopReason(
                         captured: capturedInput, before: previous,
                         after: Self.inputIdentity(audio.currentRoute), event: event,
-                        settlingBeforeStart: !malformed && self.settlingAttempt == current && self.engine?.isRunning == false
+                        settlingBeforeStart: !malformed && self.settlingAttempt == current && !running,
+                        engineRunning: !malformed && running
                     ) else { return }
                     self.end(.off, reason: reason, current: current)
                 }
