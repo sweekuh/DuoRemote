@@ -171,6 +171,17 @@ final class SessionCoordinator {
             && !session.liveMicBlockedByKnownLock
     }
 
+    private func liveMicHelp(for session: VNCSession, hostID: UUID) -> String {
+        guard active === session, activeHost?.id == hostID, session.status == .connected, !session.isDemo else {
+            return "Connect to this saved Mac first."
+        }
+        if !activeOverTailscale || activeCheckedAddress == nil { return "Connect to this Mac over Tailscale." }
+        if session.liveMicBlockedByKnownLock { return "Unlock the Mac first." }
+        if session.dictation.isOn { return "Stop Dictate first." }
+        if !session.canSendInput { return "Turn on Control first." }
+        return "Return to the active remote screen and try again."
+    }
+
     func hasLiveMicLink(for hostID: UUID) async -> Bool {
         guard let encoded = (try? await store.keychain.get(key: LiveMicDestination.key(for: hostID))) ?? nil,
               let saved = try? JSONDecoder().decode(LiveMicDestination.self, from: Data(encoded.utf8)) else { return false }
@@ -200,25 +211,33 @@ final class SessionCoordinator {
         } catch { return false }
     }
 
-    func startLiveMic(for session: VNCSession, hostID: UUID) async -> Bool {
+    func startLiveMic(for session: VNCSession, hostID: UUID,
+                      onBlocked: (String) -> Void = { _ in }) async -> Bool {
         let intent = session.liveMic.intentGeneration
-        guard liveMicAllowed(for: session, hostID: hostID),
-              liveMicRequests[hostID] != intent, !session.liveMic.isOn else { return false }
+        guard liveMicRequests[hostID] != intent, !session.liveMic.isOn else { return false }
+        guard liveMicAllowed(for: session, hostID: hostID), let checkedAddress = activeCheckedAddress else {
+            onBlocked(liveMicHelp(for: session, hostID: hostID))
+            return false
+        }
         liveMicRequests[hostID] = intent
         session.voiceStartGeneration = intent
         defer {
             if liveMicRequests[hostID] == intent { liveMicRequests[hostID] = nil }
             if session.voiceStartGeneration == intent { session.voiceStartGeneration = nil }
         }
-        guard liveMicAllowed(for: session, hostID: hostID),
-              let checkedAddress = activeCheckedAddress,
-              let encoded = (try? await store.keychain.get(key: LiveMicDestination.key(for: hostID))) ?? nil,
+        let stored = try? await store.keychain.get(key: LiveMicDestination.key(for: hostID))
+        guard session.liveMic.intentGeneration == intent else { return false }
+        guard liveMicAllowed(for: session, hostID: hostID), activeCheckedAddress == checkedAddress else {
+            onBlocked(liveMicHelp(for: session, hostID: hostID))
+            return false
+        }
+        guard let encoded = stored,
               let saved = try? JSONDecoder().decode(LiveMicDestination.self, from: Data(encoded.utf8)),
               let link = LiveMicDestination(address: saved.endpoint.absoluteString, token: saved.token),
-              let name = link.endpoint.host,
-              liveMicAllowed(for: session, hostID: hostID), activeCheckedAddress == checkedAddress,
-              session.liveMic.intentGeneration == intent else { return false }
-        guard session.liveMic.intentGeneration == intent else { return false }
+              let name = link.endpoint.host else {
+            onBlocked("No usable receiver was found for this Mac. Check Receiver settings in Voice.")
+            return false
+        }
         session.liveMic.start(destination: link) { [weak self, weak session] in
             guard let self, let session, self.liveMicAllowed(for: session, hostID: hostID) else { return false }
             let route = await Tailnet.route(to: name, port: UInt16(link.endpoint.port ?? 443))

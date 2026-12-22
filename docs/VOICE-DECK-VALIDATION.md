@@ -4,12 +4,14 @@ The change is based on the saved paired-Live-Mic/diagnostics baseline, in an iso
 
 ## Live Mic startup and route checks
 
-Live Mic now checks the input again when the engine opens its input node. An empty activation snapshot may resolve to one identified built-in mic. A transient empty configuration callback can wait for verification only while preparing that mic with the engine stopped. The identity must match before and after engine start. A stop during preparation cancels the pending start.
+This branch includes the Live Mic fixes from TestFlight build 202612211609. The Voice deck keeps launcher preparation separate from capture. Use **Live Mic only** to test the microphone independently. Receiver settings still save the pairing without starting audio.
 
-After startup, a matching current mic cannot rule out an intervening input switch. If the previous route is unavailable, lists no inputs or has ambiguous identity, capture stops and the Voice deck reports which check failed. The system route reason adds context only. A fresh tap is required to restart.
+If both initial input lists are empty, Live Mic waits 150 ms for one more read before installing a tap. A verified single built-in mic gets a 250 ms settling period with the engine stopped. Only category or route configuration notifications with absent or empty history and a matching current input can defer history verification during this period. Malformed metadata, a known input change or an interruption still stops startup. The client watches for receiver closure while waiting and checks eligibility and input identity again before starting.
 
-- 29 focused Swift tests passed on macOS using extracted production logic and stand-ins for iOS constants. They include lifecycle, mute, input policy, framing and notice checks.
-- With simulated audio hardware, 13 startup scenarios and 10 focused route cases passed. A separate matrix of 2,772 route callbacks continued in 44 cases where the identities matched and stopped in all 2,728 others. This exercises the observer and teardown code with scripted notifications.
+After startup, a matching current mic cannot rule out an intervening switch. Missing, empty or ambiguous history still stops capture. The Voice deck distinguishes pairing and session blocks, receiver access or availability failures, and audio activation, format and engine failures. Stop cancels pending work. A fresh tap is required to resume.
+
+- 31 focused Swift tests passed on macOS using extracted production logic and stand-ins for iOS constants. They cover lifecycle, mute, input policy, framing and notices.
+- 25 simulated startup sequences passed, including delayed activation notifications, a late input, changed inputs, interruptions, Stop and eligibility loss. A separate replay covered mute, a stale notification while muted, Stop during Unmute and a fresh explicit start.
 - The unsigned arm64 iOS Simulator build-for-testing passed. The non-DEBUG Live Mic source passed an arm64 iPhone SDK type-check. The full simulator, UI and forwarding runs below predate this follow-up.
 
 Physical acceptance remains open. First test the built-in mic without screen capture, Continuity audio or a concurrent call. Check sustained speech reception across two requests and verify Stop. If an unexpected stop occurs, note only the exact notice, elapsed time and whether the remote session stayed connected. The notice alone cannot identify which app caused a route event.

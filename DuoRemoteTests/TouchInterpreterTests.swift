@@ -1287,7 +1287,11 @@ struct LiveMicGateTests {
         let store = HostStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         let coordinator = SessionCoordinator(store: store)
         let other = VNCSession(hostname: "mini")
-        #expect(!(await coordinator.startLiveMic(for: other, hostID: UUID())))
+        var problem: String?
+        let started = await coordinator.startLiveMic(for: other, hostID: UUID()) { problem = $0 }
+        #expect(!started)
+        #expect(problem == "Connect to this saved Mac first.")
+        #expect(other.liveMic.state == .off)
         coordinator.openDemo()
         guard let demo = coordinator.active, let host = coordinator.activeHost else {
             Issue.record("Expected an in-app demo")
@@ -1397,6 +1401,40 @@ struct LiveMicLifecycleTests {
 }
 
 struct LiveMicAudioPolicyTests {
+    @Test func onlyVerifiedBuiltInCanSettleBeforeEngineStart() throws {
+        let selected = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        let other = try #require(LiveMicInputIdentity(ports: [external]))
+        for event in [AVAudioSession.RouteChangeReason.categoryChange, .routeConfigurationChange] {
+            for ports in [nil, []] as [[LiveMicInputIdentity.Port]?] {
+                #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: ports, after: selected,
+                                                          event: event, settlingBeforeStart: true) == nil)
+                #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: ports, after: selected,
+                                                          event: event) != nil)
+                #expect(LiveMicAudioPolicy.routeStopReason(captured: other, before: ports, after: other,
+                                                          event: event, settlingBeforeStart: true) != nil)
+            }
+        }
+        for event in [nil, .newDeviceAvailable, .oldDeviceUnavailable, .unknown, .override] as [AVAudioSession.RouteChangeReason?] {
+            #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: [], after: selected,
+                                                      event: event, settlingBeforeStart: true) != nil)
+        }
+        for ports in [[builtIn, builtIn], [external]] {
+            #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: ports, after: selected,
+                                                      event: .categoryChange, settlingBeforeStart: true) != nil)
+        }
+        for current in [nil, other] {
+            #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: [], after: current,
+                                                      event: .categoryChange, settlingBeforeStart: true) != nil)
+        }
+    }
+
+    @Test func openingErrorsIdentifyTheFailedStepWithoutServerText() {
+        typealias Reason = LiveMicLifecycle.StopReason
+        #expect(Reason.openingFailure(status: 401, closeCode: .invalid, error: nil) == .receiverUnauthorized)
+        #expect(Reason.openingFailure(status: 409, closeCode: .invalid, error: nil) == .receiverBusy)
+        #expect(Reason.openingFailure(status: nil, closeCode: .invalid, error: nil) == .receiverUnreachable)
+    }
+
     private var builtIn: LiveMicInputIdentity.Port {
         .init(uid: "fixture", kind: AVAudioSession.Port.builtInMic.rawValue, dataSourceID: nil)
     }

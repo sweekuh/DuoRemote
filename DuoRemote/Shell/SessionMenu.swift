@@ -460,7 +460,7 @@ struct VoiceDeck: View {
             else { opened = session.canSendInput && !session.liveMicBlockedByKnownLock }
             guard session.liveMic.intentGeneration == intent else { return }
             session.voicePreparation.finish(ticket, opened: opened)
-            if !opened { problem = "Skydive could not open. Check Control and the Mac screen. Nothing was captured." }
+            if !opened { problem = "Skydive could not open. Choose Live Mic only to send audio without the shortcut." }
         }
     }
 
@@ -481,10 +481,9 @@ struct VoiceDeck: View {
                 problem = "Allow microphone access in Settings, then tap Start Live Mic again. Nothing was captured."
                 return
             }
-            if !(await coordinator.startLiveMic(for: session, hostID: host.id)),
-               session.liveMic.intentGeneration == intent,
-               !session.voiceStartPending, !session.liveMic.hasSession {
-                problem = "Live Mic could not start. Check Control, the saved receiver and Tailscale. Tap again when ready."
+            _ = await coordinator.startLiveMic(for: session, hostID: host.id) { message in
+                guard session.liveMic.intentGeneration == intent, !session.liveMic.isOn else { return }
+                problem = message
             }
         }
     }
