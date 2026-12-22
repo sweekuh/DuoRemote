@@ -7,26 +7,34 @@ import UIKit
 struct TrackpadSurface: UIViewRepresentable {
     let session: VNCSession
     var touches: TrackpadTouches?
+    /// Keys are right above it: ignore a hand that rests here while typing.
+    var belowKeys = false
 
-    init(session: VNCSession, touches: TrackpadTouches? = nil) {
+    init(session: VNCSession, touches: TrackpadTouches? = nil, belowKeys: Bool = false) {
         self.session = session
+        self.belowKeys = belowKeys
         self.touches = touches
     }
 
     func makeUIView(context: Context) -> TrackpadSurfaceView {
         let v = TrackpadSurfaceView(session: session)
         v.touchPoints = touches
+        v.belowKeys = belowKeys
         return v
     }
     func updateUIView(_ view: TrackpadSurfaceView, context: Context) {
         view.attach(session)
         view.touchPoints = touches
+        view.belowKeys = belowKeys
     }
 }
 
 final class TrackpadSurfaceView: UIView {
     /// Published for the deck's rim glow (nil when nobody is listening).
     var touchPoints: TrackpadTouches?
+    var belowKeys = false
+    /// Touches that came down while typing, and where.
+    private var resting: [ObjectIdentifier: CGPoint] = [:]
     private var session: VNCSession
     private var interpreter = TouchInterpreter()
     private var input: InputController
@@ -106,20 +114,36 @@ final class TrackpadSurfaceView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         updateLink?.isEnabled = window != nil
-        input.stopMomentum()
-        for t in touches { touchIDs[ObjectIdentifier(t)] = nextID; nextID += 1 }
+        let typing = belowKeys && TypingGuard.rests(at: ProcessInfo.processInfo.systemUptime, lastKey: session.lastDeckKeyAt)
+        if !typing { input.stopMomentum() }
+        if interpreter.isIdle { interpreter.swipes = session.viewport.showsWholeContent }
+        for t in touches {
+            if typing { resting[ObjectIdentifier(t)] = t.location(in: self) } else { track(t) }
+        }
         feed(event, ending: [])
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { feed(event, ending: []) }
+    private func track(_ t: UITouch) {
+        touchIDs[ObjectIdentifier(t)] = nextID
+        nextID += 1
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches {
+            guard let start = resting[ObjectIdentifier(t)], TypingGuard.wakes(from: start, to: t.location(in: self)) else { continue }
+            resting[ObjectIdentifier(t)] = nil
+            track(t)
+        }
+        feed(event, ending: [])
+    }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         feed(event, ending: touches)
-        touches.forEach { touchIDs[ObjectIdentifier($0)] = nil }
+        touches.forEach { touchIDs[ObjectIdentifier($0)] = nil; resting[ObjectIdentifier($0)] = nil }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        touches.forEach { touchIDs[ObjectIdentifier($0)] = nil }
+        touches.forEach { touchIDs[ObjectIdentifier($0)] = nil; resting[ObjectIdentifier($0)] = nil }
         apply(interpreter.cancel())
         updateGlows([:])
     }

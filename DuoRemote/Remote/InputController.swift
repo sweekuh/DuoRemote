@@ -91,6 +91,10 @@ final class InputController {
             session.buttonUp(.left)
         case .grabbed:
             onGrab?()
+        case let .swipe(direction):
+            session.aim.stop()
+            session.swipe(direction)
+            onClick?()
         case .showControls:
             session.showControls()
         case let .scroll(d):
@@ -199,7 +203,7 @@ extension TouchIntent {
     /// a held button must always be able to come back up.
     var reachesMac: Bool {
         switch self {
-        case .pointerDelta, .click, .buttonDown, .aimBegan, .grabbed, .scroll, .scrollEnded: true
+        case .pointerDelta, .click, .buttonDown, .aimBegan, .grabbed, .scroll, .scrollEnded, .swipe: true
         // Settling only takes back moves already made (or blocked).
         case .settle, .buttonUp, .zoom, .pan, .panEnded, .showControls: false
         }

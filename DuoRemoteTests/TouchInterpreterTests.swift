@@ -265,6 +265,18 @@ struct TouchInterpreterTests {
         guard case .panEnded? = t.update(touches: [:], time: 0.1).first else { Issue.record("a pan became a tap"); return }
     }
 
+    @Test mutating func threeFingerSwipeIsOneStep() {
+        t.swipes = true
+        let a: [Int: CGPoint] = [0: CGPoint(x: 100, y: 50), 1: CGPoint(x: 130, y: 50), 2: CGPoint(x: 160, y: 50)]
+        _ = t.update(touches: a, time: 0)
+        #expect(t.update(touches: a.mapValues { CGPoint(x: $0.x - 20, y: $0.y) }, time: 0.03).isEmpty)
+        #expect(t.update(touches: a.mapValues { CGPoint(x: $0.x - 40, y: $0.y + 5) }, time: 0.06) == [.swipe(.left)])
+        #expect(t.update(touches: a.mapValues { CGPoint(x: $0.x - 90, y: $0.y) }, time: 0.09).isEmpty)
+        #expect(t.update(touches: [:], time: 0.1).isEmpty)
+        _ = t.update(touches: a, time: 1)
+        #expect(t.update(touches: a.mapValues { CGPoint(x: $0.x, y: $0.y - 40) }, time: 1.05) == [.swipe(.up)])
+    }
+
     @Test mutating func threeFingerTapShowsTheControls() {
         // Fingers land and lift one after another.
         _ = t.update(touches: [0: CGPoint(x: 0, y: 0)], time: 0)

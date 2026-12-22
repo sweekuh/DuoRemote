@@ -55,6 +55,8 @@
 		9FE3EA269979A1AD9AD82ABA /* KeyMappingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D2EA4E29D5E43764EC7E5BC /* KeyMappingTests.swift */; };
 		A01A17E9F8CCA83265DE7B68 /* RemoteCanvas.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F06BD19FF919185AADDA801 /* RemoteCanvas.swift */; };
 		AA5B37ECD4D0497B1DB5BC75 /* ShellTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6196905F3C29CFA0C083CB8 /* ShellTests.swift */; };
+		C41A7E0B52D94F6E8A1B3C11 /* LaptopKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41A7E0B52D94F6E8A1B3C01 /* LaptopKeys.swift */; };
+		C41A7E0B52D94F6E8A1B3C12 /* LaptopKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C41A7E0B52D94F6E8A1B3C02 /* LaptopKeyboard.swift */; };
 		AB5B04F17970683600A1E75A /* KeyRepeater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 796A3C8855AE3AA03405DC0A /* KeyRepeater.swift */; };
 		B1B95AE30D9DDBFF6E156E4A /* CredentialSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8B95C3978FC18E54166CE2F /* CredentialSheet.swift */; };
 		B8F05F1C5C0834FB4DCE9C1C /* SessionMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2AFD463E138D38470AC0979 /* SessionMenu.swift */; };
@@ -120,6 +122,8 @@
 		6B553E4C5E0B31EE90EE1AD1 /* HIDKeyMap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HIDKeyMap.swift; sourceTree = "<group>"; };
 		6E151D0F2BC65EE2BD1339C2 /* HostStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostStore.swift; sourceTree = "<group>"; };
 		72DA3C8B8592C1EBF009816D /* HostsListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostsListView.swift; sourceTree = "<group>"; };
+		C41A7E0B52D94F6E8A1B3C01 /* LaptopKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaptopKeys.swift; sourceTree = "<group>"; };
+		C41A7E0B52D94F6E8A1B3C02 /* LaptopKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaptopKeyboard.swift; sourceTree = "<group>"; };
 		796A3C8855AE3AA03405DC0A /* KeyRepeater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyRepeater.swift; sourceTree = "<group>"; };
 		7F06BD19FF919185AADDA801 /* RemoteCanvas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteCanvas.swift; sourceTree = "<group>"; };
 		7F1396951720EC5BAEC7DA7B /* VNCSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VNCSession.swift; sourceTree = "<group>"; };
@@ -173,6 +177,8 @@
 				3F2FC2760C5441124CB0D77E /* KeyBar.swift */,
 				F0CF8FDA5EC6BBC71EE542C6 /* KeyboardInput.swift */,
 				796A3C8855AE3AA03405DC0A /* KeyRepeater.swift */,
+				C41A7E0B52D94F6E8A1B3C01 /* LaptopKeys.swift */,
+				C41A7E0B52D94F6E8A1B3C02 /* LaptopKeyboard.swift */,
 				890FC631EB69DBCBEA46B244 /* ModifierTap.swift */,
 			);
 			path = Keys;
@@ -474,6 +480,8 @@
 				3E5717912263AD55E1EFBB82 /* KeyBar.swift in Sources */,
 				3BB8AFD663F6DE43520C9AE4 /* KeyMapping.swift in Sources */,
 				AB5B04F17970683600A1E75A /* KeyRepeater.swift in Sources */,
+				C41A7E0B52D94F6E8A1B3C12 /* LaptopKeyboard.swift in Sources */,
+				C41A7E0B52D94F6E8A1B3C11 /* LaptopKeys.swift in Sources */,
 				403984FB067F2C1D6F391B02 /* KeyboardInput.swift in Sources */,
 				CCF5C18B0177EF7E69AF7F0E /* KeychainStore.swift in Sources */,
 				8F3837FB21DE792CEF0614C4 /* LaptopDeck.swift in Sources */,

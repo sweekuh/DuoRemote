@@ -139,7 +139,7 @@ struct WelcomeSheet: View {
                 }
                 Divider()
                 Label {
-                    Text("**Laptop pose on iPhone Duo.** Fold it halfway: the Mac screen is on top, and a trackpad and keys are below.")
+                    Text("**Laptop pose on iPhone Duo.** Fold it halfway: the Mac is on top, and a full keyboard and trackpad are below. Hold ⌘, ⌥ or ⌃ to see common shortcuts on the keys. Swipe with three fingers to change desktops.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } icon: {

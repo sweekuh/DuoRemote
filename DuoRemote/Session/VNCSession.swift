@@ -447,6 +447,7 @@ final class VNCSession {
     func buttonDown(_ button: VNCMouseButton) {
         guard canSendInput else { noteBlockedInput(); return }
         flushPointer()
+        engageHeldModifiers()
         heldModifiers = modifiers.consume()
         heldModifiers.forEach { connection?.keyDown($0) }
         let (x, y) = wirePointer
@@ -481,6 +482,7 @@ final class VNCSession {
         guard steps > 0 else { return }
         guard canSendInput else { noteBlockedInput(); return }
         flushPointer()
+        engageHeldModifiers()   // ⌃ zooms the Mac, ⇧ scrolls sideways
         lastScrollAt = ProcessInfo.processInfo.systemUptime
         let (x, y) = wirePointer
         connection?.mouseWheel(wheel, x: x, y: y, steps: steps)
@@ -492,6 +494,7 @@ final class VNCSession {
 
     private func releaseHeldInput() {
         if let heldButton { buttonUp(heldButton) }
+        releaseHeldModifiers()
     }
 
     // MARK: Observe / control
@@ -663,11 +666,55 @@ final class VNCSession {
 
     private func withModifiers(_ body: (VNCConnection) -> Void) {
         guard canSendInput else { noteBlockedInput(); return }
+        engageHeldModifiers()
         let mods = modifiers.consume()
         guard let c = connection else { return }
         mods.forEach { c.keyDown($0) }
         body(c)
         mods.reversed().forEach { c.keyUp($0) }
+    }
+
+    // MARK: Laptop deck
+
+    /// When a key was last struck on the deck, so the typing hand on the trackpad isn't a click.
+    @ObservationIgnored private(set) var lastDeckKeyAt: TimeInterval = 0
+
+    /// With a modifier held, the other hand means to use the trackpad (⌘-click).
+    func deckKeyStruck() {
+        lastDeckKeyAt = modifiers.held.isEmpty ? ProcessInfo.processInfo.systemUptime : 0
+    }
+
+    func modifierDown(_ m: Modifier) {
+        guard canSendInput else { noteBlockedInput(); return }
+        modifiers.hold(m)
+    }
+
+    /// The key-up always goes out, so a modifier can't stay down on the Mac.
+    func modifierUp(_ m: Modifier, heldFor: TimeInterval) {
+        if let code = modifiers.release(m, heldFor: heldFor) { connection?.keyUp(code) }
+    }
+
+    private func engageHeldModifiers() {
+        modifiers.engage().forEach { connection?.keyDown($0) }
+    }
+
+    /// Before typing whole text or a fixed shortcut: a held ⌘ would turn letters into commands.
+    private func releaseHeldModifiers() {
+        modifiers.releaseHeld().forEach { connection?.keyUp($0) }
+    }
+
+    /// A three-finger swipe on the deck's trackpad, as on a Mac's: Mission Control, the app's
+    /// windows, or the next desktop.
+    func swipe(_ direction: SwipeDirection) {
+        let key: VNCKeyCode = switch direction {
+        case .up: .upArrow
+        case .down: .downArrow
+        // The desktops follow the fingers, so the next one comes from the other side.
+        case .left: .rightArrow
+        case .right: .leftArrow
+        }
+        guard canSendInput else { noteBlockedInput(); return }
+        _ = chord([.control], key)
     }
 
     // MARK: Clipboard
@@ -688,6 +735,7 @@ final class VNCSession {
             note("paste to Mac: nothing sent\(connection == nil ? " — not connected" : "")")
             return
         }
+        releaseHeldModifiers()
         note("paste to Mac: typing \(lines.reduce(0) { $0 + $1.count }) chars")
         for (i, line) in lines.enumerated() {
             KeyMapping.keyCodes(for: line).forEach(c.tap)
@@ -704,6 +752,7 @@ final class VNCSession {
         guard canSendInput else { noteBlockedInput(); return false }
         if isDemo { return true }
         guard let c = connection else { return false }
+        releaseHeldModifiers()
         KeyMapping.keyCodes(for: text).forEach(c.tap)
         return true
     }
@@ -1024,6 +1073,7 @@ final class VNCSession {
     /// One key, without the sticky modifiers.
     private func rawTap(_ key: VNCKeyCode) {
         guard canSendInput, !isDemo else { return }
+        releaseHeldModifiers()
         connection?.tap(key)
     }
 
@@ -1344,6 +1394,7 @@ final class VNCSession {
         guard canSendInput else { noteBlockedInput(); return false }
         if isDemo { return true }
         guard let c = connection else { return false }
+        releaseHeldModifiers()
         modifiers.forEach { c.keyDown($0) }
         c.tap(key)
         modifiers.reversed().forEach { c.keyUp($0) }

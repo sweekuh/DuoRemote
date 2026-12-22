@@ -42,3 +42,66 @@ struct KeysTests {
         #expect(m.mode(of: .command) == .off)
     }
 }
+
+@MainActor
+struct LaptopKeysTests {
+    private let size = CGSize(width: 653, height: 210)
+
+    @Test func everyRowFillsTheKeyboard() {
+        for row in LaptopKeyLayout.rows { #expect(row.reduce(0) { $0 + $1.units } == LaptopKeyLayout.units) }
+    }
+
+    @Test func everyPrintableCharacterCanBeTyped() {
+        var typed: Set<Character> = [" "]
+        for cap in LaptopKeyLayout.rows.joined() {
+            if case let .character(base, shifted) = cap.key { typed.formUnion([base, shifted]) }
+        }
+        for v in UInt8(0x20)...0x7E { #expect(typed.contains(Character(UnicodeScalar(v)))) }
+    }
+
+    @Test func noTapFallsBetweenKeys() {
+        let cells = LaptopKeyLayout.cells(in: size)
+        for (r, row) in cells.enumerated() {
+            for (c, cell) in row.enumerated() {
+                let hit = LaptopKeyLayout.position(at: CGPoint(x: cell.midX, y: cell.midY), in: size)
+                #expect(hit?.row == r && hit?.column == c)
+            }
+            for (a, b) in zip(row, row.dropFirst()) { #expect(abs(a.maxX - b.minX) < 0.001) }
+        }
+        #expect(LaptopKeyLayout.position(at: CGPoint(x: -4, y: -4), in: size)! == (0, 0))
+        #expect(LaptopKeyLayout.position(at: CGPoint(x: 900, y: 900), in: size)! == (4, 9))
+        #expect(LaptopKeyLayout.position(at: .zero, in: .zero) == nil)
+    }
+
+    @Test func fnChangesTheTopRowAndArrows() {
+        #expect(LaptopKey.character("1", shifted: "!").code(fn: true) == .f1)
+        #expect(LaptopKey.character("=", shifted: "+").code(fn: true) == .f12)
+        #expect(LaptopKey.character("q", shifted: "Q").code(fn: true) == VNCKeyCode(asciiCharacter: UInt8(ascii: "q")))
+        #expect(LaptopKey.left.code(fn: true) == .home)
+        #expect(LaptopKey.left.code(fn: false) == .leftArrow)
+        #expect(LaptopKey.modifier(.shift).code(fn: false) == nil)
+    }
+
+    @Test func hintsFollowTheHeldModifiers() {
+        let c = LaptopKey.character("c", shifted: "C")
+        #expect(c.hint(with: [.command]) == "Copy")
+        #expect(c.hint(with: []) == nil)
+        #expect(c.hint(with: [.control]) == nil)
+        #expect(LaptopKey.character("z", shifted: "Z").hint(with: [.command, .shift]) == "Redo")
+    }
+
+    @Test func trackpadKeepsRoomBelowTheKeys() {
+        for deck in [CGSize(width: 653, height: 360), CGSize(width: 653, height: 300), CGSize(width: 1008, height: 580)] {
+            let h = LaptopKeyLayout.keyboardHeight(deck: deck)
+            #expect(deck.height - h >= 110)
+            #expect(h / 5 >= 36)
+        }
+    }
+
+    @Test func aRestingThumbIsNotAPointer() {
+        #expect(TypingGuard.rests(at: 10.1, lastKey: 10))
+        #expect(!TypingGuard.rests(at: 10.5, lastKey: 10))
+        #expect(!TypingGuard.wakes(from: .zero, to: CGPoint(x: 4, y: 4)))
+        #expect(TypingGuard.wakes(from: .zero, to: CGPoint(x: 20, y: 0)))
+    }
+}

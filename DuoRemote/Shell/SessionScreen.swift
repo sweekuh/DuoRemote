@@ -31,6 +31,7 @@ struct SessionScreen: View {
     @State private var flatFold: CGRect?
     /// Full window size from a keyboard-independent view (laptop pose is pinned to this).
     @State private var fullSize: CGSize = .zero
+    @AppStorage(LaptopDeck.keysHiddenKey) private var laptopKeysHidden = false
     @AppStorage("deckMode") private var deckMode: DeckMode = .trackpad
     private let hardwareKeyboard = HardwareKeyboard.shared
     /// Full screen hides the Control switch and its edge a moment after taking control.
@@ -67,6 +68,10 @@ struct SessionScreen: View {
     private var wantsFullScreen: Bool { hardwareKeyboard.isConnected && session.prefersFullScreen }
     /// The Mac's screen edge to edge, without keys. Half-folded, the deck stays.
     private var fullScreen: Bool { wantsFullScreen && laptopFold == nil }
+
+    private var laptopKeysShown: Bool {
+        laptopFold != nil && deckMode == .trackpad && (!laptopKeysHidden || hardwareKeyboard.isConnected)
+    }
 
     /// What starts the controls' countdown again.
     private struct ControlsCountdown: Equatable {
@@ -233,8 +238,9 @@ struct SessionScreen: View {
             .onChange(of: session.composeRequests) { _, _ in
                 // Opened by a click into a field on the Mac, which on a pop-up is usually a
                 // password: start hidden, so nothing shows or is learned.
-                // With a real keyboard in full screen, typing already goes straight there.
-                guard !fullScreen else { return }
+                // With a real keyboard in full screen, or the laptop deck's keys, typing already goes
+                // straight there.
+                guard !fullScreen, !laptopKeysShown else { return }
                 session.forgetPasswordEntryTarget()
                 if !composeShown { composeSecure = true }
                 withAnimation(.snappy) { barCollapsed = false; composeShown = true }

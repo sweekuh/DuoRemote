@@ -22,11 +22,15 @@ enum TouchIntent: Equatable {
     case pan(CGVector)
     case panEnded(velocity: CGVector)
     case grabbed   // hold recognised → haptic
+    /// Three fingers swept across the deck's trackpad (only with `swipes`).
+    case swipe(SwipeDirection)
     /// Three-finger tap: bring back the controls full screen hides.
     case showControls
 
     enum Button: Equatable { case left, right }
 }
+
+enum SwipeDirection: Equatable { case left, right, up, down }
 
 /// Turns raw touches into intents. Pure state machine: feed it the full set of active touches
 /// after every UIKit touch callback (`update`) and once per display frame (`tick`, for the hold
@@ -46,6 +50,7 @@ struct TouchInterpreter {
         /// Direct: an aiming finger held still this long presses the button (drag, long press).
         var dragHoldDuration: TimeInterval = 0.8
         var threeFingerTapMaxDuration: TimeInterval = 0.35
+        var swipeDistance: CGFloat = 36
         var twoFingerTapMaxDuration: TimeInterval = 0.30
         var pinchCommitLogRatio: CGFloat = 0.10
         var scrollCommitDistance: CGFloat = 10
@@ -53,6 +58,9 @@ struct TouchInterpreter {
 
     var mode: InputMode = .trackpad
     var thresholds = Thresholds()
+    /// Three fingers swipe between desktops instead of looking around, which has no use when the
+    /// whole Mac is in view.
+    var swipes = false
 
     private enum State {
         case idle
@@ -73,6 +81,7 @@ struct TouchInterpreter {
         case pinching(ids: Set<Int>, lastC: CGPoint, lastSpan: CGFloat)
         case scrolling(ids: Set<Int>, lastC: CGPoint)
         /// `tapFrom` is where and when it began, until it has moved too far to be a tap.
+        case swiping(ids: Set<Int>, from: CGPoint, t0: TimeInterval)
         case threePan(ids: Set<Int>, lastC: CGPoint, tapFrom: (c: CGPoint, t: TimeInterval)?)
         case finishing    // ignore everything until all fingers lift
     }
@@ -252,6 +261,22 @@ struct TouchInterpreter {
                 state = n == 0 ? .idle : .finishing
             }
 
+        case let .swiping(ids, from, t0):
+            if n >= 3 {
+                let c = centroid(touches)
+                let d = CGVector(dx: c.x - from.x, dy: c.y - from.y)
+                if Set(touches.keys) != ids {
+                    state = .swiping(ids: Set(touches.keys), from: c, t0: t0)
+                } else if max(abs(d.dx), abs(d.dy)) > thresholds.swipeDistance {
+                    // One swipe, one step, however far the fingers go on.
+                    out.append(.swipe(abs(d.dx) > abs(d.dy) ? (d.dx < 0 ? .left : .right) : (d.dy < 0 ? .up : .down)))
+                    state = .finishing
+                }
+            } else {
+                if t - t0 <= thresholds.threeFingerTapMaxDuration { out.append(.showControls) }
+                state = n == 0 ? .idle : .finishing
+            }
+
         case let .threePan(ids, lastC, tapFrom):
             if n >= 3 {
                 let c = centroid(touches)
@@ -331,7 +356,8 @@ struct TouchInterpreter {
         default:
             let c = centroid(touches)
             velocity.reset(c, t)
-            state = .threePan(ids: Set(touches.keys), lastC: c, tapFrom: touches.count == 3 ? (c, t) : nil)
+            state = swipes ? .swiping(ids: Set(touches.keys), from: c, t0: t)
+                : .threePan(ids: Set(touches.keys), lastC: c, tapFrom: touches.count == 3 ? (c, t) : nil)
         }
     }
 
