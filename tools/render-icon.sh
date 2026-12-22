@@ -1,7 +1,7 @@
 #!/bin/sh
-# Regenerate both sizes from the original vector with librsvg.
+# The opaque 1024 px Home Screen icon is the master for the in-app mark.
 set -eu
 cd "$(dirname "$0")/.."
 assets=DuoRemote/Assets.xcassets
-rsvg-convert docs/brand/distant-tap.svg -o "$assets/AppIcon.appiconset/icon-1024.png"
-rsvg-convert -w 192 -h 192 docs/brand/distant-tap.svg -o "$assets/TapMark.imageset/tap-mark.png"
+sips -z 192 192 "$assets/AppIcon.appiconset/icon-1024.png" \
+    --out "$assets/TapMark.imageset/tap-mark.png"

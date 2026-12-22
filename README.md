@@ -47,7 +47,7 @@ See [known limitations and security reporting](SECURITY.md).
 
 ## Building
 
-The Xcode project, scheme and Swift module keep their original technical name, `DuoRemote`. The app displays **Distant Tap**. To regenerate the app icon and in-app artwork from [the original SVG](docs/brand/distant-tap.svg), run `tools/render-icon.sh` with `rsvg-convert` installed.
+The Xcode project, scheme and Swift module keep their original technical name, `DuoRemote`. The app displays **Distant Tap**. The [1024 px icon](DuoRemote/Assets.xcassets/AppIcon.appiconset/icon-1024.png) is the source for the in-app mark. Run `tools/render-icon.sh` on macOS to refresh the smaller image after changing it.
 
 You need a Mac with Xcode 27 and an iPhone or iPad running iOS/iPadOS 27.1 or later. A free Apple account is enough to run it on your own phone.
 
