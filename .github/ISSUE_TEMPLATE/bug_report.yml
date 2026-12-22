@@ -19,8 +19,8 @@ body:
   - type: input
     id: iphone
     attributes:
-      label: iPhone model and iOS version
-      placeholder: iPhone Duo, iOS 27.2
+      label: iPhone or iPad model and OS version
+      placeholder: iPhone 17 Pro, iOS 27.2
     validations:
       required: true
   - type: dropdown

@@ -355,7 +355,7 @@ struct VoiceDeck: View {
                     if let problem { Text(problem).font(.callout) }
                     if !working { entry }
                     DisclosureGroup(isExpanded: $showHelp) {
-                        Text("Use Skydive’s microphone control on the Mac to mute Voice, and its Stop control to end a task. DuoComputer cannot verify that state. Hiding its window may leave it listening.")
+                        Text("Mute Voice or stop a task in Skydive on your Mac. \(AppInfo.name) can’t tell if Skydive is listening, even when its window is hidden.")
                             .font(.callout)
                         Text("Phone mic mute closes capture and the audio connection. Unmute reconnects only after your tap and never opens Skydive again. Stop Live Mic ends this forwarding session.")
                             .font(.callout)

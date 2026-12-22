@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Distant Tap</title>
+  <defs>
+    <linearGradient id="night" x2=".72" y2="1">
+      <stop stop-color="#14418D"/><stop offset=".55" stop-color="#091F55"/><stop offset="1" stop-color="#070C2B"/>
+    </linearGradient>
+    <radialGradient id="sky" cx=".36" cy=".34" r=".60">
+      <stop stop-color="#008FAE"/><stop offset=".5" stop-color="#075CBA" stop-opacity=".52"/><stop offset="1" stop-color="#151777" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2=".72" y2="1">
+      <stop stop-color="#AEFFF4"/><stop offset=".4" stop-color="#3EF8EF"/><stop offset="1" stop-color="#2A9DFF"/>
+    </linearGradient>
+    <linearGradient id="porcelain" x1=".28" y1=".24" x2=".78" y2="1">
+      <stop stop-color="#FFFFFF"/><stop offset=".50" stop-color="#F4FBFF"/><stop offset="1" stop-color="#B5D9FF"/>
+    </linearGradient>
+    <path id="pointer" d="M391 432 Q374 380 427 397 L841 544 Q884 562 845 588 L711 641 L850 780 Q871 801 851 822 L818 855 Q798 875 777 854 L638 715 L582 849 Q557 888 540 845 Z"/>
+    <filter id="blur" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="22"/></filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#night)"/>
+  <rect width="1024" height="1024" fill="url(#sky)"/>
+  <g fill="none" stroke="url(#wave)" stroke-linecap="round">
+    <path d="M381 686 A287 287 0 1 1 686 381" stroke-width="58"/>
+    <path d="M335 546 A159 159 0 1 1 545 335" stroke-width="61"/>
+  </g>
+  <use xlink:href="#pointer" y="29" fill="#000521" opacity=".65" filter="url(#blur)"/>
+  <use xlink:href="#pointer" y="10" fill="#629CFA"/>
+  <use xlink:href="#pointer" fill="url(#porcelain)" stroke="white" stroke-width="5"/>
+</svg>

@@ -41,13 +41,14 @@ struct HostsListView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     HeroHeader(
                         reports: Diagnostics.reports(),
+                        hasMacs: !store.hosts.isEmpty,
                         onSettings: { showSettings = true },
                         onHelp: { showWelcome = true },
                         onAdd: { editor = .new }
                     )
 
                     if store.hosts.isEmpty {
-                        OnboardingCard(onAdd: { editor = .new }, onDemo: coordinator.openDemo, onHelp: { showWelcome = true })
+                        OnboardingCard(onAdd: { editor = .new }, onDemo: coordinator.openDemo)
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 16)], spacing: 16) {
                             ForEach(store.hosts) { host in
@@ -68,7 +69,7 @@ struct HostsListView: View {
                         ListRowButton(title: "Help", systemImage: "questionmark.circle") { showWelcome = true }
                     }
                 }
-                .frame(maxWidth: 900)
+                .frame(maxWidth: store.hosts.isEmpty ? 600 : 900)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 32)
                 .frame(maxWidth: .infinity)
@@ -116,8 +117,18 @@ struct HostsListView: View {
 
 // MARK: - Background and header
 
-/// The hero glow: a mesh gradient in the current sky colours that drifts slowly (still when
-/// effects are off, Reduce Motion is on or Low Power Mode is on).
+struct TapMark: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image("TapMark")
+            .resizable()
+            .frame(width: size, height: size)
+            .clipShape(.rect(cornerRadius: size * 0.23, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
 /// The time of day's colours, fading down behind the top of the list. Still.
 private struct HomeBackground: View {
     var body: some View {
@@ -147,43 +158,62 @@ private struct HomeBackground: View {
 
 private struct HeroHeader: View {
     let reports: [URL]
+    let hasMacs: Bool
     let onSettings: () -> Void
     let onHelp: () -> Void
     let onAdd: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                brand.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                actions
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                brand
+                actions
+            }
+        }
+        .padding(.top, 12)
+    }
+
+    private var brand: some View {
+        HStack(spacing: 12) {
+            TapMark(size: 46)
             Text(AppInfo.name)
-                .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                .minimumScaleFactor(0.7)
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            HStack(spacing: 10) {
-                if !reports.isEmpty {
-                    // MetricKit crash/hang reports saved by the app (see Diagnostics).
-                    ShareLink(items: reports) {
-                        Label("Crash reports (\(reports.count))", systemImage: "ladybug")
-                            .labelStyle(.iconOnly)
-                    }
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
+                .font(.system(.title, design: .rounded, weight: .bold))
+                .accessibilityAddTraits(.isHeader)
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 10) {
+            if !reports.isEmpty {
+                // MetricKit crash/hang reports saved by the app (see Diagnostics).
+                ShareLink(items: reports) {
+                    Label("Crash reports (\(reports.count))", systemImage: "ladybug")
+                        .labelStyle(.iconOnly)
                 }
-                Button("Welcome and help", systemImage: "questionmark.circle", action: onHelp)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
-                Button("Settings", systemImage: "gearshape", action: onSettings)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+            }
+            Button("Setup and help", systemImage: "questionmark.circle", action: onHelp)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+            Button("Settings", systemImage: "gearshape", action: onSettings)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+            if hasMacs {
                 Button("Add Mac", systemImage: "plus", action: onAdd)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glassProminent)
                     .buttonBorderShape(.circle)
             }
-            .font(.body.weight(.semibold))
         }
-        .padding(.top, 12)
+        .font(.body.weight(.semibold))
     }
 }
 
@@ -362,35 +392,6 @@ private struct AddMacCard: View {
 
 // MARK: - Getting started
 
-private struct GettingStartedSteps: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            step(1, "Let the Mac share its screen",
-                 LocalizedStringKey(SetupText.shareScreen))
-            step(2, "Connect the two",
-                 LocalizedStringKey(SetupText.connect(AppInfo.device)))
-            step(3, "Add your Mac",
-                 LocalizedStringKey(SetupText.addMac))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func step(_ number: Int, _ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Text("\(number)")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(Color.accentColor, in: .circle)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.semibold))
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
 private struct ListRowButton: View {
     let title: LocalizedStringKey
     let systemImage: String
@@ -414,14 +415,20 @@ private struct ListRowButton: View {
 private struct OnboardingCard: View {
     let onAdd: () -> Void
     let onDemo: () -> Void
-    let onHelp: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            Text("Get started").font(.title2.bold())
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Your Mac is a tap away.")
+                    .font(.system(.title2, design: .rounded, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("Check on a task or answer a Mac dialog from your \(AppInfo.device).")
+                    .foregroundStyle(.secondary)
+            }
+            Divider()
             GettingStartedSteps()
             Button(action: onAdd) {
-                Text("Add your first Mac")
+                Label("Add Mac", systemImage: "plus")
                     .font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 28)
             }
@@ -429,19 +436,16 @@ private struct OnboardingCard: View {
             .buttonBorderShape(.capsule)
             .controlSize(.large)
             Button(action: onDemo) {
-                Label("Try the demo first", systemImage: "play.rectangle")
+                Label("Try the demo", systemImage: "play.circle")
                     .font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 28)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
-            Button("Answering pop-ups, gestures and security", systemImage: "questionmark.circle", action: onHelp)
-                .font(.subheadline)
-                .frame(maxWidth: .infinity)
         }
-        .padding(24)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(22)
+        .frame(maxWidth: 600, alignment: .leading)
         .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 32, style: .continuous))
     }
 }
@@ -545,7 +549,7 @@ struct HostEditor: View {
                 } header: {
                     Text("Connection")
                 } footer: {
-                    Text("With Tailscale, use the MagicDNS name of the Mac (for example my-mac). Turn on MagicDNS in the Tailscale admin console under DNS. An IP address works too.")
+                    Text("Use your Mac’s IP address or a Tailscale name like my-mac if MagicDNS is on.")
                 }
 
                 Section("Mac") {
@@ -571,10 +575,10 @@ struct HostEditor: View {
                 Section {
                     Toggle("Allow outside Tailscale", isOn: $allowOutside)
                 } footer: {
-                    Text("Normally your saved password is sent only when this Mac is reached through Tailscale, and only to a macOS sign-in. Turn this on to also send it over other networks, or to a Mac that asks for a plain VNC password. On a network you don't trust, a fake server could capture the password.")
+                    Text("This lets \(AppInfo.name) send saved passwords outside Tailscale and accept plain VNC or no sign-in. An impostor could capture your password on an untrusted network.")
                 }
             }
-            .navigationTitle(host == nil ? "New Mac" : "Edit Mac")
+            .navigationTitle(host == nil ? "Add Mac" : "Edit Mac")
             .onDisappear { nearby.stop() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

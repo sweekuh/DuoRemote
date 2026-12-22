@@ -320,7 +320,7 @@ nonisolated struct LiveMicLifecycle {
             case .audioConfigurationChanged: detail = "The iPhone audio engine stopped."
             case .sessionEnded: detail = "The remote session ended."
             case .controlLost: detail = "Control was turned off."
-            case .appInactive, .appBackgrounded: detail = "DuoComputer left the active screen."
+            case .appInactive, .appBackgrounded: detail = "\(AppInfo.name) is no longer active."
             case .macLocked: detail = "The Mac was locked."
             case .screenClosed: detail = "The remote screen was closed."
             case .pairingRemoved: detail = "The saved receiver was removed."
