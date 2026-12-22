@@ -74,25 +74,31 @@ import UIKit
                 "Source-render screenshots require an explicit output directory"))
 @MainActor
 struct VoiceDeckRenderTests {
-    @Test func renderPhoneOuterAndLaptopVoiceLayouts() async throws {
+    @Test func renderPhoneOuterAndLaptopLayouts() async throws {
         let folder = try #require(ProcessInfo.processInfo.environment["DUO_RENDER_DIR"])
         let oldMode = UserDefaults.standard.string(forKey: "deckMode")
-        UserDefaults.standard.set("voice", forKey: "deckMode")
         defer { UserDefaults.standard.set(oldMode, forKey: "deckMode") }
-        for (name, size, folded) in [
-            ("voice-phone", CGSize(width: 402, height: 874), false),
-            ("voice-duo-outer", CGSize(width: 466, height: 678), false),
-            ("voice-duo-laptop", CGSize(width: 669, height: 951), true),
+        for (name, mode, size, folded) in [
+            ("voice-phone", DeckMode.voice, CGSize(width: 402, height: 874), false),
+            ("voice-duo-outer", .voice, CGSize(width: 466, height: 678), false),
+            ("voice-duo-laptop", .voice, CGSize(width: 669, height: 951), true),
+            ("laptop-keys", .trackpad, CGSize(width: 669, height: 951), true),
+            ("laptop-trackpad", .trackpad, CGSize(width: 669, height: 951), true),
+            ("laptop-keys-command", .trackpad, CGSize(width: 669, height: 951), true),
         ] {
+            UserDefaults.standard.set(mode.rawValue, forKey: "deckMode")
+            HardwareKeyboard.shared.setConnectedForTesting(name == "laptop-trackpad")
             let store = HostStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
             let coordinator = SessionCoordinator(store: store)
             coordinator.openDemo()
             let session = try #require(coordinator.active)
             session.requestControl()
+            if name.hasSuffix("command") { session.modifiers.hold(.command) }
             let fold = folded ? CGRect(x: 0, y: size.height / 2 - 6, width: size.width, height: 12) : nil
             let view = SessionScreen(session: session, coordinator: coordinator, previewFold: fold)
                 .frame(width: size.width, height: size.height)
             let host = UIHostingController(rootView: view)
+            host.safeAreaRegions = []   // the simulator's own insets would shift the fixed size
             let window = UIWindow(frame: CGRect(origin: .zero, size: size))
             window.rootViewController = host
             window.makeKeyAndVisible()

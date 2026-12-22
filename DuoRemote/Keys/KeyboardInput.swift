@@ -21,6 +21,11 @@ final class HardwareKeyboard {
     }
 
     private func refresh() { isConnected = GCKeyboard.coalesced != nil }
+
+    #if DEBUG
+    /// The simulator reports the Mac's own keyboard, which would hide the deck's keys.
+    func setConnectedForTesting(_ connected: Bool) { isConnected = connected }
+    #endif
 }
 
 /// Zero-size first responder: hardware key presses always, the software keyboard when shown.
