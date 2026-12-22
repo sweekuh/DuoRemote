@@ -1,6 +1,27 @@
+import GameController
 @preconcurrency import RoyalVNCKit
 import SwiftUI
 import UIKit
+
+/// Whether a hardware keyboard is connected. Only its presence is read here: keys still arrive
+/// through `KeyCaptureView`, and none are read or kept by this.
+@Observable
+final class HardwareKeyboard {
+    static let shared = HardwareKeyboard()
+
+    private(set) var isConnected = GCKeyboard.coalesced != nil
+
+    private init() {
+        for name in [Notification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect] {
+            // Read again rather than trusting the event: another keyboard may still be connected.
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { HardwareKeyboard.shared.refresh() }
+            }
+        }
+    }
+
+    private func refresh() { isConnected = GCKeyboard.coalesced != nil }
+}
 
 /// Zero-size first responder: hardware key presses always, the software keyboard when shown.
 struct KeyboardInput: UIViewRepresentable {
@@ -83,6 +104,9 @@ final class KeyCaptureView: UIView, UIKeyInput, UITextInputTraits {
     // MARK: First responder
 
     override var canBecomeFirstResponder: Bool { true }
+
+    /// iOS's three-finger editing gestures would take the taps that bring back the controls.
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     override var inputView: UIView? { softwareKeyboardShown ? nil : emptyInputView }
 

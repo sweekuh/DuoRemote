@@ -106,7 +106,15 @@ struct WelcomeSheet: View {
                 gesture("hand.draw", "Hold, then drag", "drags")
                 gesture("arrow.up.left.and.arrow.down.right", "Pinch", "zooms")
                 gesture("hand.raised.fingers.spread", "Three-finger drag", "pans when zoomed in")
+                gesture("keyboard", "Three-finger tap", "shows the controls in full screen")
                 Divider()
+                Label {
+                    Text("**Full screen.** Connect a hardware keyboard and the Mac fills the screen. Take control and the buttons hide too. To keep the keys, turn off Full screen in •••.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(.indigo)
+                }
                 Label {
                     Text("**Small buttons.** The magnifier beside Observing zooms in on the pointer, and back out. Move slowly for finer control; the pointer stays put as you lift.")
                         .font(.subheadline)

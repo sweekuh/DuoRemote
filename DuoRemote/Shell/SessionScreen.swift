@@ -32,6 +32,9 @@ struct SessionScreen: View {
     /// Full window size from a keyboard-independent view (laptop pose is pinned to this).
     @State private var fullSize: CGSize = .zero
     @AppStorage("deckMode") private var deckMode: DeckMode = .trackpad
+    private let hardwareKeyboard = HardwareKeyboard.shared
+    /// Full screen hides the Control switch and its edge a moment after taking control.
+    @State private var controlsShown = true
 
     #if DEBUG
     var previewFold: CGRect? = nil
@@ -50,6 +53,8 @@ struct SessionScreen: View {
             return CGRect(x: 0, y: fullSize.height * 0.5 - 6, width: fullSize.width, height: 12)
         }
         if hingeHalfOpen, let fold, fold.width > fold.height { return fold }
+        // Open flat with a real keyboard, a deck would only take room from the Mac's screen.
+        if wantsFullScreen { return nil }
         if hingeFlat, let flatFold, flatFold.width > flatFold.height { return flatFold }
         // A flat Duo with no fold reported, or any tall window wide enough for a deck (an iPad in
         // portrait): split across the middle.
@@ -57,6 +62,17 @@ struct SessionScreen: View {
             return CGRect(x: 0, y: fullSize.height / 2, width: fullSize.width, height: 0)
         }
         return nil
+    }
+
+    private var wantsFullScreen: Bool { hardwareKeyboard.isConnected && session.prefersFullScreen }
+    /// The Mac's screen edge to edge, without keys. Half-folded, the deck stays.
+    private var fullScreen: Bool { wantsFullScreen && laptopFold == nil }
+
+    /// What starts the controls' countdown again.
+    private struct ControlsCountdown: Equatable {
+        var fullScreen: Bool
+        var controlling: Bool
+        var requests: Int
     }
 
     private var barSplit: FoldSplit? {
@@ -85,6 +101,8 @@ struct SessionScreen: View {
 
     /// Safe area (home indicator, keyboard, side bars) plus the key bar standing in it.
     private var obscuredInsets: EdgeInsets {
+        // The text box still needs its room; otherwise nothing stands in front of the Mac.
+        if fullScreen, !composeShown { return EdgeInsets() }
         var i = safeInsets
         // The side insets are the system's vertical-bar area (e.g. the Duo's outer display).
         // Status and bars are hidden in a session, so the Mac's screen may use that space.
@@ -95,7 +113,7 @@ struct SessionScreen: View {
     }
 
     var body: some View {
-        base
+        screen
             .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeInsets = $0 }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { windowSize = $0 }
             .background {
@@ -136,6 +154,7 @@ struct SessionScreen: View {
             .overlay { PasteBeamOverlay() }
             .overlay {
                 FloatingChrome(session: session, coordinator: coordinator, barCollapsed: $barCollapsed,
+                               fullScreen: fullScreen, controlsShown: !fullScreen || controlsShown,
                                bottomInset: laptopFold.map { deckMode == .keyboard ? max((stripHeight - $0.height) / 2, 0) : 0 } ?? barHeight)
             }
             .overlay(alignment: .bottom) {
@@ -214,6 +233,8 @@ struct SessionScreen: View {
             .onChange(of: session.composeRequests) { _, _ in
                 // Opened by a click into a field on the Mac, which on a pop-up is usually a
                 // password: start hidden, so nothing shows or is learned.
+                // With a real keyboard in full screen, typing already goes straight there.
+                guard !fullScreen else { return }
                 session.forgetPasswordEntryTarget()
                 if !composeShown { composeSecure = true }
                 withAnimation(.snappy) { barCollapsed = false; composeShown = true }
@@ -231,6 +252,21 @@ struct SessionScreen: View {
             // avoidance did, even with ignoresSafeArea further in). The normal layout keeps it so
             // the key bar rides the keyboard.
             .ignoresSafeArea(.keyboard, edges: laptopFold != nil ? .all : [])
+    }
+
+    /// Taking control in full screen leaves only the Mac's screen. Observing, the switch stays: so
+    /// no switch means controlling. Kept for VoiceOver and Switch Control, which can't use the
+    /// three-finger tap.
+    private func countDownControls() async {
+        withAnimation(.snappy) { controlsShown = true }
+        guard fullScreen, session.gate.mode == .control,
+              !UIAccessibility.isVoiceOverRunning, !UIAccessibility.isSwitchControlRunning else { return }
+        if session.controlsRequests == 0 {
+            session.showToast("Tap with three fingers for controls", symbol: "hand.raised.fingers.spread")
+        }
+        try? await Task.sleep(for: .seconds(4))
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.3)) { controlsShown = false }
     }
 
     private func passwordSent() {
@@ -261,6 +297,19 @@ struct SessionScreen: View {
             guard laptopFold != nil, deckMode == .keyboard, !composeShown, !keyboardShown else { return }
             keyboardShown = true
         }
+    }
+
+    private var screen: some View {
+        base
+            .onChange(of: hardwareKeyboard.isConnected) { _, connected in
+                if connected { session.prefersFullScreen = true }
+            }
+            .onChange(of: fullScreen, initial: true) { _, on in
+                if on { keyboardShown = false }
+            }
+            .task(id: ControlsCountdown(fullScreen: fullScreen, controlling: session.gate.mode == .control,
+                                        requests: session.controlsRequests)) { await countDownControls() }
+            .animation(.snappy, value: fullScreen)
     }
 
     @ViewBuilder private var base: some View {
@@ -312,11 +361,11 @@ struct SessionScreen: View {
     }
 
     private var normalLayout: some View {
-        RemoteCanvas(session: session, obscuredInsets: obscuredInsets)
+        RemoteCanvas(session: session, obscuredInsets: obscuredInsets, fillsScreen: fullScreen)
             .ignoresSafeArea()
-            .overlay { ControlEdge(session: session).ignoresSafeArea() }
+            .overlay { if !fullScreen || controlsShown { ControlEdge(session: session).ignoresSafeArea() } }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !barCollapsed {
+                if !barCollapsed, !fullScreen {
                     VStack(spacing: 6) {
                         // The pop-up card says this itself, from what's on the Mac.
                         if passwordSentID != nil, !composeShown, session.popup == nil, !session.macLocked {
@@ -342,9 +391,23 @@ struct SessionScreen: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
                     VStack(spacing: 4) {
+                        if fullScreen, passwordSentID != nil, !composeShown, session.popup == nil, !session.macLocked {
+                            PasswordSentChip(retry: typePasswordAgain)
+                                .transition(.opacity)
+                        }
+                        // Opened from a pop-up card to type a password.
+                        if fullScreen, composeShown {
+                            ComposeBox(session: session, isShown: $composeShown, text: $composeText, secure: $composeSecure,
+                                       onPasswordSent: passwordSent)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                         FoldClearContent(split: barSplit) {
                             VStack(spacing: 4) {
-                                CompactAudioStatus(session: session, destination: coordinator.activeHost?.name ?? "Mac") { deckMode = .voice; barCollapsed = false }
+                                CompactAudioStatus(session: session, destination: coordinator.activeHost?.name ?? "Mac") {
+                                    deckMode = .voice
+                                    barCollapsed = false
+                                    session.prefersFullScreen = false
+                                }
                                 if session.dictation.state != .off { DictationBar(session: session) }
                             }
                         }
@@ -1066,6 +1129,9 @@ private struct FloatingChrome: View {
     let session: VNCSession
     let coordinator: SessionCoordinator
     @Binding var barCollapsed: Bool
+    var fullScreen = false
+    /// Full screen's controls are out of sight until a three-finger tap.
+    var controlsShown = true
     /// The key bar's height: the cards keep clear of it.
     var bottomInset: CGFloat = 0
     @State private var clear: CGRect?
@@ -1075,6 +1141,12 @@ private struct FloatingChrome: View {
     /// Connected, but no frame for a while.
     @State private var screenStalled = false
     @State private var controlsHeight: CGFloat = 44
+
+    /// Full screen leaves a pop-up on the Mac uncovered, to be answered there. The card comes back
+    /// with the controls, and for what the Mac's own buttons can't do: a password, or a click it ignored.
+    private func showsCard(_ popup: Popup) -> Bool {
+        controlsShown || popup.asksForPassword || session.popupNote != nil
+    }
 
     private var waitingForScreen: Bool { session.status == .connected && !session.gate.hasFreshFrame }
 
@@ -1096,7 +1168,7 @@ private struct FloatingChrome: View {
                         // The card stays put and tappable wherever the pointer goes, and nothing
                         // is inserted above it, so a chip never moves under a finger.
                         let cardWidth = min(420, max(region.width - 24, 0))
-                        if let popup = session.popup {
+                        if let popup = session.popup, showsCard(popup) {
                             PopupCard(session: session, coordinator: coordinator, popup: popup,
                                       room: CGSize(width: cardWidth, height: max(region.height - controlsHeight - 32, 0)))
                                 .frame(maxWidth: cardWidth, alignment: .leading)
@@ -1105,10 +1177,10 @@ private struct FloatingChrome: View {
                             LockCard(session: session, coordinator: coordinator)
                                 .frame(maxWidth: min(360, cardWidth), alignment: .leading)
                                 .transition(.move(edge: .top).combined(with: .opacity))
-                        } else if session.dismissedPopup != nil {
+                        } else if session.dismissedPopup != nil, controlsShown {
                             HiddenCardPill(text: "Pop-up hidden") { withAnimation(.snappy) { session.unhidePopup() } }
                                 .transition(.opacity)
-                        } else if session.lockCardClosed {
+                        } else if session.lockCardClosed, controlsShown {
                             HiddenCardPill(text: "Lock screen hidden") { withAnimation(.snappy) { session.showLockCard() } }
                                 .transition(.opacity)
                         }
@@ -1134,7 +1206,7 @@ private struct FloatingChrome: View {
                     .offset(x: region.minX, y: region.minY)
                     .transition(.opacity)
                 }
-                if barCollapsed {
+                if barCollapsed, !fullScreen {
                     Button("Show keys", systemImage: "keyboard.chevron.compact.up") {
                         withAnimation(.snappy) { barCollapsed = false }
                     }
@@ -1195,12 +1267,19 @@ private struct FloatingChrome: View {
         HStack(spacing: 8) {
             ControlModePill(session: session)
             ZoomButton(session: session)
+            if fullScreen {
+                SessionMenu(session: session, coordinator: coordinator)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary)
+                    .glassEffect(.regular.interactive(), in: .circle)
+            }
         }
         // Keep the original controls out of the way of the Mac’s window buttons. The
         // microphone’s Stop affordance stays visible irrespective of cursor position.
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.chromeFrame = $0 }
-        .opacity(session.pointerUnderChrome ? 0.12 : 1)
-        .allowsHitTesting(!session.pointerUnderChrome)
+        .opacity(!controlsShown ? 0 : session.pointerUnderChrome ? 0.12 : 1)
+        .allowsHitTesting(controlsShown && !session.pointerUnderChrome)
+        .accessibilityHidden(!controlsShown)
         .animation(.easeOut(duration: 0.15), value: session.pointerUnderChrome)
     }
 

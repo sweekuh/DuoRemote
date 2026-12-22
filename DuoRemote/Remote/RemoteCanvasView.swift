@@ -57,6 +57,10 @@ final class RemoteCanvasView: UIView, SessionDisplay {
         didSet { if obscuredInsets != oldValue { setNeedsLayout() } }
     }
 
+    var fillsScreen = false {
+        didSet { if fillsScreen != oldValue { setNeedsLayout() } }
+    }
+
     init(session: VNCSession) {
         self.session = session
         self.input = InputController(session: session)
@@ -117,10 +121,11 @@ final class RemoteCanvasView: UIView, SessionDisplay {
             laidOutSize = bounds.size
         }
         // A small margin all round keeps the Mac's pixels clear of the control edge's stroke.
-        let m = Self.edgeMargin
+        // Full screen has no margin: there the edge shows only while the controls do.
+        let m = fillsScreen ? 0 : Self.edgeMargin
         let insets = UIEdgeInsets(top: obscuredInsets.top + m, left: obscuredInsets.left + m,
                                   bottom: obscuredInsets.bottom + m, right: obscuredInsets.right + m)
-        session.viewport.setBounds(bounds.size, insets: insets, displayScale: scale)
+        session.viewport.setBounds(bounds.size, insets: insets, displayScale: scale, fills: fillsScreen)
         // Never draw from layout: a fold or rotation lays out many times in a row, and each draw
         // can block waiting for a drawable. The display link draws once per frame instead.
         needsRender = true

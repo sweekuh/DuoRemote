@@ -49,7 +49,7 @@ final class InputController {
         if !session.canSendInput, let local = intent.whileObserving {
             guard let next = local else { return }
             // At the whole screen there's nowhere to look: say why the drag did nothing.
-            if session.viewport.isFit { session.noteBlockedInput(); return }
+            if session.viewport.showsWholeContent { session.noteBlockedInput(); return }
             intent = next
         } else if intent.reachesMac, !session.canSendInput {
             session.noteBlockedInput()
@@ -91,6 +91,8 @@ final class InputController {
             session.buttonUp(.left)
         case .grabbed:
             onGrab?()
+        case .showControls:
+            session.showControls()
         case let .scroll(d):
             session.aim.stop()
             let dt = max(now - lastScrollTime, 1.0 / 120)
@@ -199,7 +201,7 @@ extension TouchIntent {
         switch self {
         case .pointerDelta, .click, .buttonDown, .aimBegan, .grabbed, .scroll, .scrollEnded: true
         // Settling only takes back moves already made (or blocked).
-        case .settle, .buttonUp, .zoom, .pan, .panEnded: false
+        case .settle, .buttonUp, .zoom, .pan, .panEnded, .showControls: false
         }
     }
 }

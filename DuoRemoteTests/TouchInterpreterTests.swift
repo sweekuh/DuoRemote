@@ -262,6 +262,27 @@ struct TouchInterpreterTests {
         _ = t.update(touches: a, time: 0)
         let b = a.mapValues { CGPoint(x: $0.x + 15, y: $0.y + 5) }
         #expect(t.update(touches: b, time: 0.05) == [.pan(CGVector(dx: 15, dy: 5))])
+        guard case .panEnded? = t.update(touches: [:], time: 0.1).first else { Issue.record("a pan became a tap"); return }
+    }
+
+    @Test mutating func threeFingerTapShowsTheControls() {
+        // Fingers land and lift one after another.
+        _ = t.update(touches: [0: CGPoint(x: 0, y: 0)], time: 0)
+        _ = t.update(touches: [0: CGPoint(x: 0, y: 0), 1: CGPoint(x: 30, y: 0)], time: 0.02)
+        _ = t.update(touches: [0: CGPoint(x: 0, y: 0), 1: CGPoint(x: 30, y: 0), 2: CGPoint(x: 60, y: 0)], time: 0.04)
+        #expect(t.update(touches: [0: CGPoint(x: 0, y: 0), 1: CGPoint(x: 30, y: 0)], time: 0.15) == [.showControls])
+        #expect(t.update(touches: [0: CGPoint(x: 0, y: 0)], time: 0.16).isEmpty)
+        #expect(t.update(touches: [:], time: 0.17).isEmpty)
+    }
+
+    @Test mutating func restingThreeFingersIsNotATap() {
+        let a: [Int: CGPoint] = [0: CGPoint(x: 0, y: 0), 1: CGPoint(x: 30, y: 0), 2: CGPoint(x: 60, y: 0)]
+        _ = t.update(touches: a, time: 0)
+        guard case .panEnded? = t.update(touches: [:], time: 0.8).first else { Issue.record("a rest became a tap"); return }
+    }
+
+    @Test func showingTheControlsNeverReachesTheMac() {
+        #expect(!TouchIntent.showControls.reachesMac)
     }
 
     @Test func gainRampsWithSpeed() {

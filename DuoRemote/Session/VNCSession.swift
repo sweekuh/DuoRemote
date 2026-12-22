@@ -189,6 +189,11 @@ final class VNCSession {
     @ObservationIgnored var chromeFrame: CGRect = .null
     /// The pointer is under those controls: they fade and let touches through until it leaves.
     var pointerUnderChrome = false
+    /// With a hardware keyboard connected, the Mac fills the screen and the keys go away. Turned
+    /// off in the session menu; on again for the next session or when a keyboard connects.
+    var prefersFullScreen = true
+    /// Bumped by a three-finger tap: full screen shows its controls for a moment.
+    private(set) var controlsRequests = 0
 
     @ObservationIgnored private var connection: VNCConnection?
     @ObservationIgnored private var bridge: ConnectionBridge?
@@ -1463,6 +1468,8 @@ final class VNCSession {
     }
 
     // MARK: View commands
+
+    func showControls() { controlsRequests += 1 }
 
     func zoomToFit() {
         viewport.zoomToFit()

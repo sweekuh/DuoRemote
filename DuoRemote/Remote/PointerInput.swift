@@ -68,6 +68,7 @@ extension RemoteCanvasView: UIPointerInteractionDelegate {
     }
 
     private func movePointer(toView p: CGPoint) {
+        session.viewport.track(p)
         session.movePointer(to: session.viewport.toContent(p))
         markActive()
     }
