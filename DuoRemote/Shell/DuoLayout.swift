@@ -71,3 +71,27 @@ struct FoldSplitRow<Left: View, Right: View>: View {
         }
     }
 }
+
+
+/// Local controls use a single clear page; the other page remains tappable only through its own UI.
+struct FoldClearContent<Content: View>: View {
+    let split: FoldSplit?
+    let content: Content
+
+    init(split: FoldSplit?, @ViewBuilder content: () -> Content) {
+        self.split = split
+        self.content = content()
+    }
+
+    var body: some View {
+        if let split {
+            FoldSplitRow(split: split) {
+                if split.leading >= split.trailing { content }
+                else { Color.clear.frame(height: 1) }
+            } right: {
+                if split.trailing > split.leading { content }
+                else { Color.clear.frame(height: 1) }
+            }
+        } else { content }
+    }
+}

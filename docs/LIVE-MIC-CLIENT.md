@@ -1,16 +1,11 @@
-# DuoComputer Live Mic client (prototype)
+# Distant Tap Live Mic
 
-Live Mic is distinct from Dictate: it forwards audio to the selected Mac, not text to its focused window. The app never records or stores it. The Mac needs a separate private receiver and a macOS input device for the destination app. Installing the iOS app alone does not make one appear.
+Live Mic sends iPhone audio to this saved Mac's private receiver. Generic Dictate remains a separate text tool. Installing the iOS app alone does not provide the receiver, virtual microphone or Skydive input selection.
 
-1. On the saved Mac’s card, tap **… → Set up Live Mic**. You can also open **Live Mic** from the remote screen.
-2. Paste the receiver token and tap **Save receiver**. The address is suggested when the saved Mac has a known Tailscale DNS name; use **Change address** if needed. The setup stays open while you copy the token from another app. Save works without a screen-sharing connection, stores the pair in device-only Keychain, and never starts audio.
-3. Connect to the Mac over Tailscale and tap **Control**. Tap **Skydive + Live Mic** for voice, or open **Live Mic → Start Live Mic** to just forward audio. The first start asks for microphone permission. Neither path starts capture until the authorized receiver is ready.
-4. Tap **Live Mic: Stop** to end the capture, or **Forget receiver** in the configuration to remove the saved link. Observe mode, loss of the remote session, backgrounding, or an interruption also stop capture. Reconnect does not restart it.
+Open **Voice**, beside Trackpad and Keyboard. Save the receiver from the Mac card's **… → Set up Live Mic**, or Voice's receiver settings; saving never starts capture. Connect over Tailscale, choose Control, then deliberately prepare Skydive and start Live Mic. The Voice deck explains missing prerequisites and keeps receiver errors next to recovery actions.
 
-The client requires a trusted HTTPS certificate for the WSS endpoint, rejects redirects, and checks that the endpoint resolves over Tailscale to the verified VNC peer. It accepts a single `ready` text message after the upgrade; outgoing audio is 16 kHz 16-bit mono PCM, exactly 640 bytes per binary frame. The queue is in memory only, drops the oldest audio under pressure, and cancels with the socket. URLSession independently resolves the certificate hostname; the supported arrangement is a private Tailscale route, not Funnel.
+**Mute phone mic** closes capture and transport. Explicit **Unmute phone mic** opens a new authorized connection without launching Skydive. **Stop Live Mic** ends the session and invalidates pending starts. Neither control establishes Skydive's listening or task state. No failure falls back to dictation. The current path has no return audio to the phone.
 
-Before distributing: verify actual input and stop behavior on iPhone with an approved receiver and macOS virtual audio device; try Observe, disconnect, reconnect, Mac switch, app background, and interruption. Confirm the Skydive input meter and a short harmless speech test separately. A signed iPhone install, real microphone, network and Skydive test are not claimed by a generic SDK build.
+See [Voice deck behavior, layout and acceptance](VOICE-DECK.md), including the five-second mute check and physical-device gates.
 
-## Skydive + Dictate
-
-Skydive never starts DuoComputer dictation. Once the private receiver is configured, tap **Skydive + Live Mic** from an authenticated Tailscale Control session. DuoComputer invokes Control–Space and starts the authorized Live Mic connection. In Skydive on the Mac, choose Voice if needed. Control–Space toggles the launcher; if it closes an already open window, reopen it with the keyboard shortcut. Use **Live Mic: Stop** to stop forwarding. **Dictate** remains a separate text tool and is not part of the Skydive shortcut.
+The client keeps normal TLS validation, rejects redirects, and verifies that the private receiver resolves over Tailscale to the checked screen-sharing peer. The independently scoped token stays in device-only Keychain and the Authorization header, never URLs or logs. Capture starts only after receiver readiness. Audio is not recorded or retained; the in-memory queue is bounded, discards stale frames and is cleared on Stop. Observe, known lock, loss of session, host changes, background and audio boundaries stop capture; reconnect never rearms it.

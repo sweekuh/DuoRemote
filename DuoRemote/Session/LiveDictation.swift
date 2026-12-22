@@ -1,5 +1,6 @@
 import AVFAudio
 import Speech
+import UIKit
 
 /// Types on the Mac as you speak. Speech becomes text on this device with Apple's on-device
 /// model; each phrase is typed once it's final, and words still being worked out show only on
@@ -21,6 +22,9 @@ final class LiveDictation {
 
     var isOn: Bool { state == .starting || state == .listening }
 
+    @ObservationIgnored private var permissionRequest: Int?
+    var requestingPermission: Bool { isOn && permissionRequest == generation }
+
     @ObservationIgnored private var engine: AVAudioEngine?
     @ObservationIgnored private var analyzer: SpeechAnalyzer?
     @ObservationIgnored private var input: AsyncStream<AnalyzerInput>.Continuation?
@@ -41,6 +45,7 @@ final class LiveDictation {
         guard !isOn else { return }
         run?.cancel()
         generation += 1
+        finishingTypes = false
         state = .starting
         hearing = ""
         lastTyped = nil
@@ -64,8 +69,10 @@ final class LiveDictation {
     }
 
     private func end(typingWhatWasSaid: Bool) {
-        guard isOn else { return }
-        stopAudio()
+        // Stop can leave a final transcript in flight even though capture is off.
+        // A later cancellation must revoke that pending text as well.
+        guard isOn || (finishingTypes && !typingWhatWasSaid) else { return }
+        if isOn { stopAudio() }
         state = .off
         hearing = ""
         let analyzer = self.analyzer
@@ -84,20 +91,34 @@ final class LiveDictation {
     private func listen(checking clear: @escaping () async -> Bool, typing type: @escaping (String) -> Bool,
                         generation current: Int) async {
         func live() -> Bool { generation == current }
-        guard await AVAudioApplication.requestRecordPermission() else {
+        defer {
+            if live() {
+                if isOn { fail("Dictation stopped.") }
+                finishingTypes = false
+                run = nil
+            }
+        }
+        guard live(), state == .starting else { return }
+        if AVAudioApplication.shared.recordPermission == .undetermined { permissionRequest = current }
+        let permitted = await AVAudioApplication.requestRecordPermission()
+        if permissionRequest == current { permissionRequest = nil }
+        guard permitted else {
             if live() { fail("Turn on the microphone for \(AppInfo.name) in Settings to dictate.") }
             return
         }
+        guard live(), state == .starting else { return }
         guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: .current) else {
             if live() { fail("Dictation isn't available in your language.") }
             return
         }
+        guard live(), state == .starting else { return }
         let transcriber = DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [.punctuation],
                                                reportingOptions: [.volatileResults, .frequentFinalization],
                                                attributeOptions: [])
         do {
             // The first time, iOS downloads the speech model for this language.
             if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                guard live(), state == .starting else { return }
                 try await request.downloadAndInstall()
             }
             guard live(), state == .starting else { return }
@@ -105,13 +126,14 @@ final class LiveDictation {
                 if live() { fail("Dictation couldn't start.") }
                 return
             }
+            guard live(), state == .starting else { return }
             let analyzer = SpeechAnalyzer(modules: [transcriber])
             try await analyzer.prepareToAnalyze(in: format)
+            guard live(), state == .starting else { return }
+            guard UIApplication.shared.applicationState == .active else { cancel(); return }
             try await Microphone.activate()
-            guard live(), state == .starting else {
-                if !isOn { Microphone.deactivate() }
-                return
-            }
+            // Cancellation already queued deactivation. A second one could stop Live Mic.
+            guard live(), state == .starting else { return }
             let (stream, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
             let engine = AVAudioEngine()
             try Microphone.start(engine, into: format, feeding: continuation)
@@ -134,10 +156,10 @@ final class LiveDictation {
                 guard isOn || finishingTypes else { break }
                 let phrase = DictationText.phrase(text, after: lastTyped)
                 guard !phrase.isEmpty else { continue }
-                guard await clear() else { cancel(); break }
-                // Cancelled while the screen was read: nothing more.
+                let safeToType = await clear()
+                // A stale screen check must neither type nor cancel a newer session.
                 guard live(), isOn || finishingTypes else { break }
-                guard type(phrase) else { cancel(); break }
+                guard safeToType, type(phrase) else { cancel(); break }
                 lastTyped = phrase.last
             }
         } catch {
@@ -145,16 +167,20 @@ final class LiveDictation {
         }
     }
 
+    /// Live Mic shares the iOS audio session. Drain any queued Dictate teardown first.
+    static func waitForAudioRelease() async { await Microphone.drain() }
+
     /// A call, Siri, or a change of microphone (AirPods) stops the engine: end cleanly instead
     /// of showing "Listening" over a dead microphone.
     private func watchForInterruptions(_ engine: AVAudioEngine) {
         let centre = NotificationCenter.default
+        let current = generation
         observers = [
             centre.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.stop() }
+                MainActor.assumeIsolated { if self?.generation == current { self?.stop() } }
             },
             centre.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.stop() }
+                MainActor.assumeIsolated { if self?.generation == current { self?.stop() } }
             },
         ]
     }
@@ -204,7 +230,12 @@ nonisolated private enum Microphone {
     /// Start's switch-on.
     private static let queue = DispatchQueue(label: "Microphone", qos: .userInitiated)
 
-    static func activate() async throws {
+    static func drain() async {
+        await withCheckedContinuation { done in queue.async { done.resume() } }
+    }
+
+    // Submit activation before a main-actor Stop can enqueue deactivation.
+    @MainActor static func activate() async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
             queue.async {
                 done.resume(with: Result {

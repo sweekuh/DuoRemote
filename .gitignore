@@ -31,3 +31,5 @@ Config/Local.xcconfig
 .claude/
 .idea/
 .vscode/
+__pycache__/
+*.pyc

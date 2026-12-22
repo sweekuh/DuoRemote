@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Report a security problem
-    url: https://github.com/yezzer/DuoRemote/security/advisories/new
+  - name: Distant Tap security policy
+    url: https://github.com/sweekuh/DuoRemote/security/policy
     about: Please report security problems privately.

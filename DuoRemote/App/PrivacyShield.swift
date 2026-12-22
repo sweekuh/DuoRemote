@@ -56,8 +56,7 @@ private struct PrivacyCover: View {
         ZStack {
             Color(red: 0.07, green: 0.07, blue: 0.10)
             VStack(spacing: 14) {
-                Image(systemName: "macbook.and.iphone")
-                    .font(.system(size: 48, weight: .medium))
+                TapMark(size: 72)
                 Text(AppInfo.name)
                     .font(.system(.title, design: .rounded, weight: .bold))
             }

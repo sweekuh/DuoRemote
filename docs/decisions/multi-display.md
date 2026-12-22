@@ -4,7 +4,7 @@
 
 A Mac with several displays (tested: a MacBook Pro plus three external monitors) arrives over
 macOS Screen Sharing as **one stitched framebuffer** covering every display in its arranged
-layout. DuoRemote shows it as one large desktop: the pointer moves across all displays and you
+layout. Distant Tap shows it as one large desktop: the pointer moves across all displays and you
 pinch-zoom to whichever area you want. That works and is what the app does.
 
 ## Why there's no "jump to display N"

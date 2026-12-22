@@ -100,7 +100,7 @@ struct CredentialSheet: View {
                         Button("Connect Anyway", role: .destructive, action: connect)
                             .disabled(!canConnect)
                     } footer: {
-                        Text("To stop asking for \(host.name), turn on Allow outside Tailscale in Edit Mac.")
+                        Text("For a private connection, connect both devices to Tailscale and try again with your Mac’s Tailscale address.")
                     }
                 }
             }
@@ -181,7 +181,7 @@ nonisolated enum CredentialText {
     static func rememberLabel(_ device: String) -> String { "Remember password on this \(device)" }
 
     static func rememberFooter(_ device: String) -> String {
-        "Off: you're asked each time. On: kept in the Keychain on this \(device) only, and sent automatically only over Tailscale (unless Edit Mac allows otherwise). Over Tailscale it can also be typed into the Mac's password pop-ups and lock screen, with Face ID, when you tap."
+        "Saved passwords stay in this \(device)’s Keychain. Automatic sign-in requires Tailscale unless you allow other networks. Over Tailscale, you can use Face ID to type a saved password into supported Mac prompts."
     }
 
     static let tooLong = "Screen Sharing accepts usernames and passwords up to 63 bytes: about 63 letters, fewer with accents or emoji."

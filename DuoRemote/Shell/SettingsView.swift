@@ -25,13 +25,13 @@ struct SettingsView: View {
                     Toggle(isOn: $effectsEnabled) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Effects")
-                            Text("Coloured trackpad rim, night stars, click rings and the paste streak").font(.caption).foregroundStyle(.secondary)
+                            Text("Highlight the trackpad edge, clicks and pastes").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Toggle(isOn: $skyTheme) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Follow the sky")
-                            Text("Colours change with the time of day where you are").font(.caption).foregroundStyle(.secondary)
+                            Text("Match the colors to your local time of day").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     SkyPreview()
@@ -52,7 +52,7 @@ struct SettingsView: View {
                     Toggle("Open the text box when you click into text", isOn: $autoCompose)
                     Toggle(isOn: $popupHelper) {
                         Text("Buttons for pop-ups")
-                        Text("When a dialog appears on the Mac, its buttons show as big buttons here. Reads English button labels. The screen is read on this \(AppInfo.device) only and isn't kept.")
+                        Text("Show larger buttons for supported Mac dialogs. English labels are read on this \(AppInfo.device). Tapping a button takes control of the Mac.")
                     }
                 } header: {
                     Text("Controls")
@@ -61,14 +61,21 @@ struct SettingsView: View {
                 }
 
                 Section("Privacy") {
-                    Label("Passwords are kept only if you turn on Remember password, and only in the Keychain on this \(AppInfo.device).", systemImage: "key.fill")
-                    Label("Connections go straight to your Mac.", systemImage: "arrow.left.arrow.right")
-                    Label("Dictation and pop-up reading happen on this \(AppInfo.device). Audio and pictures of the screen aren't kept.", systemImage: "iphone")
-                    Label("No accounts, no analytics and no servers.", systemImage: "hand.raised.fill")
+                    Label("Turn on Remember password to save a login in this \(AppInfo.device)’s Keychain.", systemImage: "key.fill")
+                    Label("Your screen stays between this \(AppInfo.device) and your Mac.", systemImage: "arrow.left.arrow.right")
+                    Label("Dictate and pop-up recognition run on this \(AppInfo.device). Live Mic sends audio to your paired Mac when you start it.", systemImage: "waveform")
+                    Label("No \(AppInfo.name) account or usage tracking.", systemImage: "hand.raised.fill")
                 }
 
                 Section("About") {
-                    LabeledContent("Version", value: version)
+                    HStack(spacing: 12) {
+                        TapMark(size: 44)
+                        VStack(alignment: .leading) {
+                            Text(AppInfo.name).font(.headline)
+                            Text("Version \(version)").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
                     NavigationLink("Acknowledgements") { AcknowledgementsView() }
                 }
             }

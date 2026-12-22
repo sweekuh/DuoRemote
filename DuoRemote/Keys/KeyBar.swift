@@ -71,8 +71,6 @@ struct KeyBar<Accessory: View>: View {
     private var controls: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
-                KeyBarKeyboardToggle(shown: $keyboardShown)
-                KeyBarDictationToggle(session: session)
                 accessory
             }
         }
@@ -173,11 +171,13 @@ struct KeyBarKeyboardToggle: View {
 /// Dictate: speak, and each phrase is typed on the Mac. Tap again, or Stop in its bar, to stop.
 struct KeyBarDictationToggle: View {
     let session: VNCSession
+    @State private var confirmSwitch = false
 
     var body: some View {
         let on = session.dictation.isOn
         Button {
-            session.toggleDictation()
+            if session.liveMic.hasSession || session.voiceStartPending || session.voicePermissionPending { confirmSwitch = true }
+            else { session.toggleDictation() }
         } label: {
             KeyCap(label: Text(on ? "Stop" : "Dictate")
                         .font(.caption.weight(.semibold))
@@ -191,6 +191,9 @@ struct KeyBarDictationToggle: View {
         .sensoryFeedback(.impact(weight: .light), trigger: on)
         .accessibilityLabel(on ? "Stop dictating text" : "Dictate text")
         .accessibilityIdentifier("dictateTextControl")
+        .confirmationDialog("Stop Live Mic and use Dictate?", isPresented: $confirmSwitch, titleVisibility: .visible) {
+            Button("Stop Live Mic and use Dictate") { session.stopLiveMic(); session.toggleDictation() }
+        } message: { Text("Dictate types text on the Mac. It does not talk to Skydive Voice.") }
     }
 }
 

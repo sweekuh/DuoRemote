@@ -114,6 +114,11 @@ final class VNCSession {
     /// Typing on the Mac as you speak.
     let dictation = LiveDictation()
     let liveMic = LiveMicrophone()
+    var voicePreparation = VoicePreparation()
+    var voiceStartGeneration: Int?
+    var voicePermissionGeneration: Int?
+    var voiceStartPending: Bool { voiceStartGeneration == liveMic.intentGeneration }
+    var voicePermissionPending: Bool { voicePermissionGeneration == liveMic.intentGeneration }
     var skydiveShortcutOnAuthenticatedTailnet = false
     @ObservationIgnored private var skydiveRequestGeneration = 0
     /// Read live, so the Settings switch applies to a session that's already open.
@@ -271,6 +276,7 @@ final class VNCSession {
 
     func disconnect() {
         liveMic.stop(reason: .sessionEnded)
+        cancelVoicePreparation()
         dictation.cancel()
         guard !isDemo else { return }
         userDisconnecting = true
@@ -290,6 +296,7 @@ final class VNCSession {
 
     private func tearDown() {
         liveMic.stop(reason: .sessionEnded)
+        cancelVoicePreparation()
         dictation.cancel()
         connection?.delegate = nil
         connection?.disconnect()
@@ -501,12 +508,18 @@ final class VNCSession {
 
     /// Starts or stops typing on the Mac as you speak. Starting it takes control.
     func toggleDictation() {
-        liveMic.stop(reason: .dictationStarted)
+        guard !liveMic.hasSession && !voiceStartPending && !voicePermissionPending else {
+            showToast("Stop Live Mic before using Dictate.", symbol: "mic.slash")
+            return
+        }
+        cancelVoicePreparation()
         if dictation.isOn { dictation.stop(); return }
         guard popup == nil, !macLocked, lockCardClosed || dismissedPopup != nil else { startDictation(); return }
         // A card was hidden: look whether what it was for is still there first.
+        let ticket = voicePreparation.dictationTicket(intent: liveMic.intentGeneration)
         Task {
             await recheckHiddenCards()
+            guard voicePreparation.accepts(ticket, intent: liveMic.intentGeneration) else { return }
             startDictation()
         }
     }
@@ -533,7 +546,8 @@ final class VNCSession {
     }
 
     private func startDictation() {
-        guard !dictation.isOn else { return }
+        guard !dictation.isOn, !liveMic.hasSession, !voiceStartPending, !voicePermissionPending,
+              voicePreparation.stage == .idle else { return }
         if let reason = typingBlockedReason {
             showToast(reason, symbol: "mic.slash")
             return
@@ -545,7 +559,8 @@ final class VNCSession {
         dictation.start(checking: { [weak self] in
             await self?.screenClearForTyping() ?? false
         }, typing: { [weak self] phrase in
-            guard let self, typingBlockedReason == nil else { return false }
+            guard let self, typingBlockedReason == nil, !liveMic.hasSession,
+                  !voiceStartPending, !voicePermissionPending, voicePreparation.stage == .idle else { return false }
             return typeRaw(phrase)
         })
     }
@@ -581,9 +596,35 @@ final class VNCSession {
         pendingMove = false
     }
 
+    func suspendVoiceInput() {
+        if !dictation.requestingPermission { dictation.cancel() }
+        // A Keychain lookup or an active stream must stop even if a permission
+        // callback from the same attempt hasn't returned yet.
+        if liveMic.isOn || voiceStartPending || (liveMic.hasSession && !voicePermissionPending) {
+            liveMic.stop(reason: .appInactive)
+        }
+        if !voicePermissionPending { cancelVoicePreparation() }
+    }
+
+    func enterVoiceDeck() {
+        // Revoke hidden-card checks and unsent text without disturbing a prepared launcher.
+        if voicePreparation.stage == .idle { cancelVoicePreparation() }
+        if dictation.state != .listening { dictation.cancel() }
+    }
+
+    func cancelVoicePreparation() {
+        skydiveRequestGeneration += 1
+        voicePreparation.cancel()
+    }
+
+    func stopLiveMic() {
+        cancelVoicePreparation()
+        liveMic.stop()
+    }
+
     /// Drops everything in flight, latched modifiers included.
     func invalidatePendingInput() {
-        skydiveRequestGeneration += 1
+        cancelVoicePreparation()
         dropPointerInput()
         modifiers.reset()
     }
@@ -1308,6 +1349,7 @@ final class VNCSession {
     func openSkydiveForLiveMic() async -> Bool {
         guard !isDemo, skydiveShortcutOnAuthenticatedTailnet, canSendInput,
               let connection, typingBlockedReason == nil, !liveMic.isOn, !dictation.isOn else { return false }
+        dictation.cancel()
         let generation = skydiveRequestGeneration
         guard await screenClearForTyping(), self.connection === connection,
               generation == skydiveRequestGeneration, skydiveShortcutOnAuthenticatedTailnet,
@@ -1512,4 +1554,38 @@ private extension VNCConnection {
 enum SkydiveShortcut {
     static let launcherModifiers: [VNCKeyCode] = [.control]
     static let launcherKey: VNCKeyCode = .space
+}
+
+
+nonisolated struct VoicePreparation {
+    enum Stage { case idle, opening, ready }
+    private(set) var stage: Stage = .idle
+    private(set) var generation = 0
+
+    struct DictationTicket: Equatable {
+        fileprivate let generation: Int
+        fileprivate let intent: Int
+    }
+
+    func dictationTicket(intent: Int) -> DictationTicket {
+        DictationTicket(generation: generation, intent: intent)
+    }
+
+    func accepts(_ ticket: DictationTicket, intent: Int) -> Bool {
+        stage == .idle && ticket == dictationTicket(intent: intent)
+    }
+
+    mutating func begin() -> Int? {
+        guard stage == .idle else { return nil }
+        generation += 1
+        stage = .opening
+        return generation
+    }
+
+    mutating func finish(_ ticket: Int, opened: Bool) {
+        guard generation == ticket, stage == .opening else { return }
+        stage = opened ? .ready : .idle
+    }
+
+    mutating func cancel() { generation += 1; stage = .idle }
 }

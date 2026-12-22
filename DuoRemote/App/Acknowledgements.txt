@@ -4,7 +4,7 @@ This app includes the following third-party software. Their licences are reprodu
 
 
 DuoRemote
-DuoComputer is based on DuoRemote by Iestyn Lloyd-Wilkins, used under the MIT License.
+Distant Tap is based on DuoRemote by Iestyn Lloyd-Wilkins, used under the MIT License.
 
 MIT License
 

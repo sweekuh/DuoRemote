@@ -24,7 +24,7 @@ enum DemoFramebuffer {
         defer { UIGraphicsPopContext() }
 
         let w = CGFloat(width), h = CGFloat(height)
-        let bg = CGGradient(colorsSpace: nil, colors: [UIColor.systemIndigo.cgColor, UIColor.systemTeal.cgColor] as CFArray, locations: nil)!
+        let bg = CGGradient(colorsSpace: nil, colors: [UIColor(red: 0.04, green: 0.10, blue: 0.29, alpha: 1).cgColor, UIColor.systemTeal.cgColor] as CFArray, locations: nil)!
         ctx.drawLinearGradient(bg, start: .zero, end: CGPoint(x: w, y: h), options: [])
 
         // A 100 px grid, so zoom and pixel crispness are easy to judge.
@@ -48,7 +48,7 @@ enum DemoFramebuffer {
         let title: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 64, weight: .bold), .foregroundColor: UIColor.black]
         let body: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 26), .foregroundColor: UIColor.darkGray]
         ("\(AppInfo.name) demo" as NSString).draw(at: CGPoint(x: 360, y: 320), withAttributes: title)
-        ("2880 × 1800 test pattern · no network · grid every 100 px\nThe quick brown fox jumps over the lazy dog. 0123456789" as NSString)
+        ("This is a practice desktop. No Mac is connected.\nPinch to zoom in, then try the buttons on the sample dialog." as NSString)
             .draw(in: CGRect(x: 360, y: 430, width: 1380, height: 200), withAttributes: body)
         for (i, c) in [UIColor.systemRed, .systemOrange, .systemYellow, .systemGreen, .systemBlue, .systemPurple].enumerated() {
             c.setFill()

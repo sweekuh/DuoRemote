@@ -1238,6 +1238,16 @@ struct LiveMicPolicyTests {
                 == "wss://other.example-tailnet.ts.net:9451/v1/live-mic")
     }
 
+    @Test func audioPacingAbsorbsJitterAndResetsAfterAStall() {
+        var pacer = LiveMicPacer()
+        let start = ContinuousClock.now
+        #expect(pacer.deadline(after: start) == start + .milliseconds(20))
+        #expect(pacer.deadline(after: start + .milliseconds(29)) == start + .milliseconds(40))
+        #expect(pacer.deadline(after: start + .milliseconds(59)) == start + .milliseconds(69))
+        #expect(pacer.deadline(after: start + .milliseconds(200)) == start + .milliseconds(220))
+        #expect(pacer.deadline(after: start + .milliseconds(220)) == start + .milliseconds(240))
+    }
+
     @Test func dividesOddSizedChunksIntoExactWireFrames() {
         var framer = LiveMicFramer()
         let bytes = Data((0..<1600).map { UInt8(truncatingIfNeeded: $0) })
@@ -1256,6 +1266,15 @@ struct LiveMicGateTests {
     @Test func savedMacCanPairOfflineWithoutEnablingTheMicrophone() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let keychain = KeychainStore(service: "DuoRemote.test." + UUID().uuidString)
+        do {
+            try await keychain.set("synthetic-capability-probe", key: "capability")
+            try await keychain.delete(key: "capability")
+        } catch KeychainStoreError.unhandledError(status: -34018) {
+            withKnownIssue("Unsigned simulator hosts lack the Keychain entitlement; entitled-device pairing remains an integration gate.") {
+                Issue.record("Simulator Keychain returned errSecMissingEntitlement.")
+            }
+            return
+        }
         let store = HostStore(fileURL: url, keychain: keychain)
         let coordinator = SessionCoordinator(store: store)
         let mac = Host(name: "Test Mac", hostname: "mini.example-tailnet.ts.net", username: "test")
@@ -1267,7 +1286,7 @@ struct LiveMicGateTests {
         #expect(await coordinator.setLiveMicLink(link, for: mac.id))
         #expect(await coordinator.hasLiveMicLink(for: mac.id))
         let session = VNCSession(hostname: mac.hostname)
-        #expect(!(await coordinator.startLiveMic(for: session, hostID: mac.id, openingSkydive: true)))
+        #expect(!(await coordinator.startLiveMic(for: session, hostID: mac.id)))
         #expect(session.liveMic.state == .off)
         #expect(await coordinator.removeLiveMicLink(for: mac.id))
         #expect(!(await coordinator.hasLiveMicLink(for: mac.id)))
@@ -1278,7 +1297,11 @@ struct LiveMicGateTests {
         let store = HostStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         let coordinator = SessionCoordinator(store: store)
         let other = VNCSession(hostname: "mini")
-        #expect(!(await coordinator.startLiveMic(for: other, hostID: UUID())))
+        var problem: String?
+        let started = await coordinator.startLiveMic(for: other, hostID: UUID()) { problem = $0 }
+        #expect(!started)
+        #expect(problem == "Connect to this saved Mac first.")
+        #expect(other.liveMic.state == .off)
         coordinator.openDemo()
         guard let demo = coordinator.active, let host = coordinator.activeHost else {
             Issue.record("Expected an in-app demo")
@@ -1287,7 +1310,7 @@ struct LiveMicGateTests {
         _ = demo.requestControl()
         #expect(!coordinator.liveMicAllowed(for: demo, hostID: host.id))
         #expect(!(await coordinator.startLiveMic(for: demo, hostID: host.id)))
-        #expect(!(await coordinator.startLiveMic(for: demo, hostID: host.id, openingSkydive: true)))
+        #expect(!(await coordinator.startLiveMic(for: demo, hostID: host.id)))
         #expect(!(await demo.openSkydiveForLiveMic()))
         #expect(demo.liveMic.state == .off)
     }
@@ -1388,6 +1411,193 @@ struct LiveMicLifecycleTests {
 }
 
 struct LiveMicAudioPolicyTests {
+    @Test func onlyVerifiedBuiltInCanSettleBeforeEngineStart() throws {
+        let selected = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        let other = try #require(LiveMicInputIdentity(ports: [external]))
+        for event in [AVAudioSession.RouteChangeReason.categoryChange, .routeConfigurationChange] {
+            for ports in [nil, []] as [[LiveMicInputIdentity.Port]?] {
+                #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: ports, after: selected,
+                                                          event: event, settlingBeforeStart: true) == nil)
+                #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: ports, after: selected,
+                                                          event: event) != nil)
+                #expect(LiveMicAudioPolicy.routeStopReason(captured: other, before: ports, after: other,
+                                                          event: event, settlingBeforeStart: true) != nil)
+            }
+        }
+        for event in [nil, .newDeviceAvailable, .oldDeviceUnavailable, .unknown, .override] as [AVAudioSession.RouteChangeReason?] {
+            #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: [], after: selected,
+                                                      event: event, settlingBeforeStart: true) != nil)
+        }
+        for ports in [[builtIn, builtIn], [external]] {
+            #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: ports, after: selected,
+                                                      event: .categoryChange, settlingBeforeStart: true) != nil)
+        }
+        for current in [nil, other] {
+            #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: [], after: current,
+                                                      event: .categoryChange, settlingBeforeStart: true) != nil)
+        }
+    }
+
+    @Test func openingErrorsIdentifyTheFailedStepWithoutServerText() {
+        typealias Reason = LiveMicLifecycle.StopReason
+        #expect(Reason.openingFailure(status: 401, closeCode: .invalid, error: nil) == .receiverUnauthorized)
+        #expect(Reason.openingFailure(status: 409, closeCode: .invalid, error: nil) == .receiverBusy)
+        #expect(Reason.openingFailure(status: nil, closeCode: .invalid, error: nil) == .receiverUnreachable)
+    }
+
+    private var builtIn: LiveMicInputIdentity.Port {
+        .init(uid: "fixture", kind: AVAudioSession.Port.builtInMic.rawValue, dataSourceID: nil)
+    }
+
+    @Test func emptyActivationCanResolveToOneBuiltInMicAtTheInputNode() throws {
+        let selected = try LiveMicAudioPolicy.startupInput(activated: [], atNode: [builtIn])
+        #expect(selected.ports == [builtIn])
+        #expect(LiveMicAudioPolicy.configurationStopReason(
+            captured: selected, ports: [], captureStarted: false, engineRunning: false) == nil)
+        #expect(LiveMicAudioPolicy.configurationStopReason(
+            captured: selected, ports: [], captureStarted: false, engineRunning: true) == .audioRouteUnverified(.preparing))
+        #expect(LiveMicAudioPolicy.configurationStopReason(
+            captured: selected, ports: [], captureStarted: true, engineRunning: true) == .audioRouteUnverified(.running))
+        #expect(LiveMicAudioPolicy.configurationStopReason(
+            captured: selected, ports: [builtIn, builtIn], captureStarted: false, engineRunning: false)
+            == .audioRouteUnverified(.preparing))
+        #expect(LiveMicAudioPolicy.configurationStopReason(
+            captured: selected, ports: [external], captureStarted: false, engineRunning: false) == .audioRouteChanged)
+    }
+
+    private var external: LiveMicInputIdentity.Port {
+        .init(uid: "other", kind: "external", dataSourceID: nil)
+    }
+
+    @Test func startupCannotGuessOrReplaceAnInput() throws {
+        typealias Reason = LiveMicLifecycle.StopReason
+        #expect(throws: Reason.audioRouteUnverified(.noInput)) {
+            try LiveMicAudioPolicy.startupInput(activated: [], atNode: [])
+        }
+        for ports in [[external], [builtIn, external], [builtIn, builtIn],
+                      [.init(uid: "", kind: builtIn.kind, dataSourceID: nil)]] {
+            #expect(throws: Reason.audioRouteUnverified(.activation)) {
+                try LiveMicAudioPolicy.startupInput(activated: [], atNode: ports)
+            }
+        }
+        #expect(throws: Reason.audioRouteUnverified(.activation)) {
+            try LiveMicAudioPolicy.startupInput(activated: [builtIn, builtIn], atNode: [builtIn])
+        }
+        #expect(throws: Reason.audioRouteChanged) {
+            try LiveMicAudioPolicy.startupInput(activated: [external], atNode: [builtIn])
+        }
+        let stable = try LiveMicAudioPolicy.startupInput(activated: [external], atNode: [external])
+        #expect(stable.ports == [external])
+    }
+
+    @Test func engineChecksRequireTheOriginalInput() throws {
+        let selected = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        for check in [LiveMicLifecycle.InputCheck.prepared, .started] {
+            #expect(LiveMicAudioPolicy.inputStopReason(captured: selected, after: selected, check: check) == nil)
+            #expect(LiveMicAudioPolicy.inputStopReason(captured: selected, after: nil, check: check)
+                    == .audioRouteUnverified(check))
+            #expect(LiveMicAudioPolicy.inputStopReason(captured: selected, after: input(), check: check)
+                    == .audioRouteChanged)
+        }
+    }
+
+    @Test func startupFailureStaysOffAndPreservesTheFirstNotice() throws {
+        var mic = LiveMicLifecycle()
+        let attempt = mic.begin()
+        let current = try #require(attempt)
+        let failure = LiveMicLifecycle.StopReason.audioRouteUnverified(.prepared)
+        let stopped = mic.end(.off, reason: failure, attempt: current)
+        let accepted = mic.markLive(current)
+        #expect(!accepted)
+        let replaced = mic.end(.failed("later"), reason: .audioUnavailable, attempt: current)
+        #expect(stopped && !replaced)
+        #expect(mic.state == .off)
+        #expect(mic.lastStopReason == failure)
+        #expect(mic.lastStopReason?.notice?.contains("before the engine started") == true)
+    }
+
+    @Test func preparationFailureExplainsWhenVerificationFailed() throws {
+        let selected = try #require(input())
+        let reason = try #require(LiveMicAudioPolicy.configurationStopReason(
+            captured: selected, ports: [], captureStarted: false, engineRunning: false))
+        #expect(reason.notice?.contains("preparing") == true)
+        #expect(reason.notice?.contains("synthetic-input") == false)
+    }
+
+    @Test func missingHistoryCannotBeWaivedByAnAudioEvent() throws {
+        let selected = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        let events: [AVAudioSession.RouteChangeReason?] = [
+            nil, .unknown, .categoryChange, .routeConfigurationChange, .newDeviceAvailable,
+            .oldDeviceUnavailable, .override, .wakeFromSleep, .noSuitableRouteForCategory
+        ]
+        for event in events {
+            for (ports, issue) in [
+                (nil, LiveMicLifecycle.PreviousInputIssue.unavailable),
+                ([], .empty), ([builtIn, builtIn], .ambiguous),
+                ([.init(uid: "", kind: builtIn.kind, dataSourceID: nil)], .ambiguous),
+                ([.init(uid: "fixture", kind: "", dataSourceID: nil)], .ambiguous)
+            ] as [([LiveMicInputIdentity.Port]?, LiveMicLifecycle.PreviousInputIssue)] {
+                let reason = try #require(LiveMicAudioPolicy.routeStopReason(
+                    captured: selected, before: ports, after: selected, event: event))
+                #expect(reason == .audioRouteUnverified(.previous(issue, event)))
+                #expect(reason.notice?.contains("fixture") == false)
+                #expect(reason.notice?.contains("disconnected") == false)
+            }
+        }
+    }
+
+    @Test func routeReasonIsDiagnosticOnly() throws {
+        let selected = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        let other = try #require(LiveMicInputIdentity(ports: [external]))
+        let category = try #require(LiveMicAudioPolicy.routeStopReason(
+            captured: selected, before: [], after: selected, event: .categoryChange))
+        let configuration = try #require(LiveMicAudioPolicy.routeStopReason(
+            captured: selected, before: [], after: selected, event: .routeConfigurationChange))
+        #expect(category.notice != configuration.notice)
+        #expect(category.notice?.contains("category") == true)
+        #expect(configuration.notice?.contains("configuration") == true)
+        #expect(LiveMicAudioPolicy.routeStopReason(
+            captured: selected, before: [external], after: selected, event: .categoryChange) == .audioRouteChanged)
+        #expect(LiveMicAudioPolicy.routeStopReason(
+            captured: selected, before: nil, after: other, event: .categoryChange) == .audioRouteChanged)
+        #expect(LiveMicAudioPolicy.routeStopReason(
+            captured: selected, before: nil, after: nil, event: .categoryChange) == .audioRouteUnverified(.current))
+        #expect(LiveMicAudioPolicy.routeStopReason(
+            captured: selected, before: [builtIn], after: selected, event: .routeConfigurationChange) == nil)
+    }
+
+    @Test func missingPreviousInputAfterLiveStaysOffUntilExplicitStart() throws {
+        let selected = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        var mic = LiveMicLifecycle()
+        let start = mic.begin()
+        let attempt = try #require(start)
+        mic.markLive(attempt)
+        #expect(mic.state == .live)
+        let reason = try #require(LiveMicAudioPolicy.routeStopReason(
+            captured: selected, before: [], after: selected, event: .categoryChange))
+        let stopped = mic.end(.off, reason: reason, attempt: attempt)
+        let interrupted = mic.end(.off, reason: .audioInterruption, attempt: attempt)
+        let rearmed = mic.markLive(attempt)
+        #expect(stopped && !interrupted && !rearmed)
+        #expect(mic.state == .off)
+        #expect(mic.lastStopReason == reason)
+        let next = mic.begin()
+        let nextAttempt = try #require(next)
+        let stale = mic.end(.off, reason: reason, attempt: attempt)
+        #expect(!stale)
+        #expect(mic.isCurrent(nextAttempt))
+        #expect(mic.lastStopReason == nil)
+    }
+
+    @Test func missingRouteHistoryIsDistinctFromMissingCurrentInput() throws {
+        let selected = input()
+        let history = try #require(LiveMicAudioPolicy.routeStopReason(captured: selected, before: nil, after: selected))
+        let current = try #require(LiveMicAudioPolicy.routeStopReason(captured: selected, before: selected?.ports, after: nil))
+        #expect(history.notice != current.notice)
+        #expect(history.notice?.contains("previous") == true)
+        #expect(current.notice?.contains("current") == true)
+    }
+
     private func input(_ uid: String = "synthetic-input", dataSource: Int? = 1) -> LiveMicInputIdentity? {
         LiveMicInputIdentity(ports: [.init(uid: uid, kind: "synthetic-mic", dataSourceID: dataSource)])
     }
@@ -1395,22 +1605,22 @@ struct LiveMicAudioPolicyTests {
     @Test func sameInputRouteNotificationDoesNotStopCapture() {
         let selected = input()
         #expect(selected != nil)
-        #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: selected, after: selected) == nil)
+        #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: selected?.ports, after: selected) == nil)
     }
 
     @Test func actualInputOrDataSourceChangeStopsCapture() {
         let selected = input()
-        #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: selected, after: input("other-input")) == .audioRouteChanged)
-        #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: selected, after: input(dataSource: 2)) == .audioRouteChanged)
+        #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: selected?.ports, after: input("other-input")) == .audioRouteChanged)
+        #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: selected?.ports, after: input(dataSource: 2)) == .audioRouteChanged)
         // A route that changed away and back is still an observed input change.
-        #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: input("other-input"), after: selected) == .audioRouteChanged)
+        #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: input("other-input")?.ports, after: selected) == .audioRouteChanged)
     }
 
     @Test func missingOrUnknownInputIdentityStopsClosed() {
         let selected = input()
-        #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: selected, after: nil) == .audioRouteUnverified)
-        #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: nil, after: selected) == .audioRouteUnverified)
-        #expect(LiveMicAudioPolicy.routeStopReason(captured: nil, before: selected, after: selected) == .audioRouteUnverified)
+        #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: selected?.ports, after: nil) == .audioRouteUnverified(.current))
+        #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: nil, after: selected) == .audioRouteUnverified(.previous(.unavailable, nil)))
+        #expect(LiveMicAudioPolicy.routeStopReason(captured: nil, before: selected?.ports, after: selected) == .audioRouteUnverified(.activation))
         #expect(input("") == nil)
         #expect(LiveMicInputIdentity(ports: []) == nil)
     }
@@ -1420,17 +1630,17 @@ struct LiveMicAudioPolicyTests {
         let b = LiveMicInputIdentity.Port(uid: "b", kind: "synthetic-mic", dataSourceID: nil)
         let before = try #require(LiveMicInputIdentity(ports: [a, b]))
         let after = try #require(LiveMicInputIdentity(ports: [b, a]))
-        #expect(LiveMicAudioPolicy.routeStopReason(captured: before, before: before, after: after) == nil)
+        #expect(LiveMicAudioPolicy.routeStopReason(captured: before, before: before.ports, after: after) == nil)
         #expect(LiveMicInputIdentity(ports: [a, a]) == nil)
     }
 
-    @Test func sameInputConfigurationNotificationNeedsNoStopWhileEngineRuns() {
-        let selected = input()
-        #expect(LiveMicAudioPolicy.configurationStopReason(captured: selected, after: selected, captureStarted: false, engineRunning: false) == nil)
-        #expect(LiveMicAudioPolicy.configurationStopReason(captured: selected, after: selected, captureStarted: true, engineRunning: true) == nil)
-        #expect(LiveMicAudioPolicy.configurationStopReason(captured: selected, after: selected, captureStarted: true, engineRunning: false) == .audioConfigurationChanged)
-        #expect(LiveMicAudioPolicy.configurationStopReason(captured: selected, after: input("other"), captureStarted: true, engineRunning: true) == .audioRouteChanged)
-        #expect(LiveMicAudioPolicy.configurationStopReason(captured: selected, after: nil, captureStarted: false, engineRunning: false) == .audioRouteUnverified)
+    @Test func sameInputConfigurationNotificationNeedsNoStopWhileEngineRuns() throws {
+        let selected = try #require(input())
+        #expect(LiveMicAudioPolicy.configurationStopReason(captured: selected, ports: selected.ports, captureStarted: false, engineRunning: false) == nil)
+        #expect(LiveMicAudioPolicy.configurationStopReason(captured: selected, ports: selected.ports, captureStarted: true, engineRunning: true) == nil)
+        #expect(LiveMicAudioPolicy.configurationStopReason(captured: selected, ports: selected.ports, captureStarted: true, engineRunning: false) == .audioConfigurationChanged)
+        #expect(LiveMicAudioPolicy.configurationStopReason(captured: selected, ports: [external], captureStarted: true, engineRunning: true) == .audioRouteChanged)
+        #expect(LiveMicAudioPolicy.configurationStopReason(captured: selected, ports: [], captureStarted: false, engineRunning: false) == .audioRouteUnverified(.preparing))
     }
 
     @Test func interruptionBeganStopsEndedDoesNothingAndUnknownStaysUnknown() {
@@ -1465,7 +1675,7 @@ struct LiveMicAudioPolicyTests {
         let old = try #require(firstStart)
         let stopped = mic.end(.off, reason: .explicitStop, attempt: old)
         #expect(stopped)
-        let reason = try #require(LiveMicAudioPolicy.routeStopReason(captured: input(), before: input(), after: input("other")))
+        let reason = try #require(LiveMicAudioPolicy.routeStopReason(captured: input(), before: input()?.ports, after: input("other")))
         let ignoredWhileOff = !mic.end(.off, reason: reason, attempt: old)
         #expect(ignoredWhileOff)
         #expect(mic.state == .off)
@@ -1626,6 +1836,58 @@ struct LiveMicForwardingEntryTests {
         print("SYNTHETIC_FORWARDING_RESULT " + (String(data: data, encoding: .utf8) ?? "{}"))
     }
 
+    @Test func batchedTapBuffersReachReceiverAtAudioRate() async throws {
+        _ = try await stats(reset: true)
+        let address = try #require(ProcessInfo.processInfo.environment["DUO_MIC_FIXTURE_WS"])
+        let endpoint = try #require(URL(string: address))
+        var deliver: (@MainActor (Data) -> Void)?
+        let mic = try #require(LiveMicrophone(syntheticEndpointForTesting: endpoint) { feed in
+            deliver = feed
+            return { deliver = nil }
+        })
+        defer { mic.stop() }
+        mic.start(destination: try destination(), stillAllowed: { true }, mayCapture: { true })
+        try await wait { deliver != nil }
+        #expect(!mic.hasSentAudio)
+        let start = ContinuousClock.now
+        // 20 callbacks containing 100 ms of continuous, synthetic mono PCM each.
+        for n in 1...20 {
+            deliver?(Data(repeating: 1, count: 5 * LiveMicFramer.bytesPerFrame))
+            try await Task.sleep(until: start + .milliseconds(100 * n), clock: .continuous)
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        let result = try await stats()
+        try record(result, testCase: "batched_tap")
+        #expect(result.active && result.connections == 1)
+        #expect((97...100).contains(result.burst1Frames))
+        #expect(mic.hasSentAudio)
+        #expect(mic.state == .live)
+        mic.stop()
+        try await wait { try await !stats().active }
+    }
+
+    @Test func eligibilityLossDuringABatchDiscardsPendingAudio() async throws {
+        _ = try await stats(reset: true)
+        let address = try #require(ProcessInfo.processInfo.environment["DUO_MIC_FIXTURE_WS"])
+        let endpoint = try #require(URL(string: address))
+        let mic = try #require(LiveMicrophone(syntheticEndpointForTesting: endpoint) { feed in
+            feed(Data(repeating: 1, count: 6 * LiveMicFramer.bytesPerFrame))
+            return {}
+        })
+        defer { mic.stop() }
+        // Revoke eligibility immediately after the first send while five frames are queued.
+        mic.start(destination: try destination(), stillAllowed: { true }, mayCapture: { [weak mic] in
+            mic?.hasSentAudio == false
+        })
+        try await wait { !mic.isOn }
+        try await wait { try await !stats().active }
+        #expect(mic.lastStopReason == .eligibilityLost)
+        let stopped = try await stats()
+        #expect(!mic.hasSentAudio)
+        #expect(stopped.burst1Frames <= 1)
+        #expect(stopped.connections == 1)
+    }
+
     @Test func twoTaskSizedBurstsAndFiveSecondPauseUseOneStartAndOneConnection() async throws {
         _ = try await stats(reset: true)
         let source = SyntheticForwardingCapture(.twoBursts)
@@ -1668,6 +1930,44 @@ struct LiveMicForwardingEntryTests {
         #expect(!late.active)
     }
 
+    @Test func fiveSecondPhoneMuteClosesAndExplicitUnmuteStartsOnlyOneNewTransport() async throws {
+        _ = try await stats(reset: true)
+        let source = SyntheticForwardingCapture(.twoBursts)
+        let mic = try microphone(source)
+        defer { mic.stop() }
+        let target = try destination()
+        mic.start(destination: target, stillAllowed: { true }, mayCapture: { true })
+        try await wait { try await stats().burst1Frames >= 10 }
+        mic.mute()
+        try await wait { try await !stats().active }
+        let muted = try await stats()
+        #expect(mic.state == .muted)
+        #expect(source.stops == 1)
+        source.lateFrame()
+        try await Task.sleep(for: .seconds(5))
+        let silent = try await stats()
+        #expect(!silent.active)
+        #expect(silent.connections == 1)
+        #expect(silent.burst1Frames == muted.burst1Frames)
+        #expect(silent.burst2Frames == 0)
+        #expect(source.starts == 1)
+        mic.start(destination: target, stillAllowed: { true }, mayCapture: { true })
+        mic.start(destination: target, stillAllowed: { true }, mayCapture: { true })
+        try await wait { try await stats().burst1Frames > muted.burst1Frames + 10 }
+        #expect(mic.state == .live)
+        #expect(source.starts == 2)
+        #expect(try await stats().connections == 2)
+        mic.stop()
+        mic.stop()
+        try await wait { try await !stats().active }
+        source.lateFrame()
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(mic.state == .off)
+        #expect(source.stops == 2)
+        #expect(try await stats().connections == 2)
+        try record(try await stats(), testCase: "five_second_mute_explicit_unmute")
+    }
+
     @Test func aPauseWithoutFramesClosesAndNeverReconnects() async throws {
         _ = try await stats(reset: true)
         let source = SyntheticForwardingCapture(.missingFrames)
@@ -1686,7 +1986,7 @@ struct LiveMicForwardingEntryTests {
         #expect(closed.burst2Frames == 0)
         #expect(source.starts == 1)
         #expect(source.stops == 1)
-        #expect(mic.stopNotice != nil)
+        #expect(mic.stopNotice?.contains("timed out") == true)
         try record(closed, testCase: "missing_frames_closes")
         let cause = mic.lastStopReason
         mic.dismissStopNotice()
@@ -1725,7 +2025,11 @@ struct LiveMicDiagnosticNoticeTests {
         #expect(LiveMicLifecycle.StopReason.explicitStop.notice == nil)
         #expect(LiveMicLifecycle.StopReason.unknown.notice?.contains("unknown") == true)
         #expect(LiveMicLifecycle.StopReason.audioInterruption.notice != LiveMicLifecycle.StopReason.audioRouteChanged.notice)
-        #expect(LiveMicLifecycle.StopReason.remoteSocketClosed(code: 1008).notice?.contains("Skydive") == false)
+        let timeout = LiveMicLifecycle.StopReason.remoteSocketClosed(code: 1008).notice
+        #expect(timeout?.contains("Skydive") == false)
+        #expect(timeout?.contains("timed out") == true)
+        #expect(LiveMicLifecycle.StopReason.remoteSocketClosed(code: 1011).notice?.contains("audio output") == true)
+        #expect(LiveMicLifecycle.StopReason.remoteSocketClosed(code: 1000).notice?.contains("timed out") == false)
     }
 
     @Test func syntheticEntryCannotTargetARemoteOrNonFixtureURL() {
@@ -1745,5 +2049,146 @@ struct SkydiveShortcutTests {
         #expect(SkydiveShortcut.launcherModifiers == [.control])
         #expect(SkydiveShortcut.launcherKey == .space)
         #expect(SkydiveShortcut.launcherKey != .return)
+    }
+}
+
+
+struct VoicePreparationTests {
+    @Test func pendingDictationCannotCrossStopObserveOrVoicePreparation() throws {
+        var flow = VoicePreparation()
+        let old = flow.dictationTicket(intent: 0)
+        #expect(flow.accepts(old, intent: 0))
+        #expect(!flow.accepts(old, intent: 1))
+        flow.cancel()
+        #expect(!flow.accepts(old, intent: 0))
+        let next = flow.dictationTicket(intent: 1)
+        let started = flow.begin()
+        let opening = try #require(started)
+        #expect(!flow.accepts(next, intent: 1))
+        #expect(!flow.accepts(flow.dictationTicket(intent: 1), intent: 1))
+        flow.finish(opening, opened: true)
+        #expect(!flow.accepts(next, intent: 1))
+        flow.cancel()
+        #expect(!flow.accepts(next, intent: 1))
+        #expect(flow.accepts(flow.dictationTicket(intent: 2), intent: 2))
+    }
+
+    @Test func aDoubleTapAndRetryCannotToggleTheLauncherTwice() throws {
+        var flow = VoicePreparation()
+        let ticketValue = flow.begin()
+        let ticket = try #require(ticketValue)
+        let accepted1 = flow.begin() == nil
+        #expect(accepted1)
+        flow.finish(ticket, opened: true)
+        #expect(flow.stage == .ready)
+        let accepted2 = flow.begin() == nil
+        #expect(accepted2)
+        flow.cancel()
+        flow.finish(ticket, opened: true)
+        #expect(flow.stage == .idle)
+    }
+
+    @Test func stopRejectsStalePreparationAfterANewStart() throws {
+        var flow = VoicePreparation()
+        let oldValue = flow.begin()
+        let old = try #require(oldValue)
+        flow.cancel()
+        let freshValue = flow.begin()
+        let fresh = try #require(freshValue)
+        flow.finish(old, opened: true)
+        #expect(flow.stage == .opening)
+        flow.finish(fresh, opened: true)
+        #expect(flow.stage == .ready)
+    }
+}
+
+@MainActor
+struct PhoneMicMuteTests {
+    @Test func openingVoiceRevokesDelayedDictateWithoutSendingAnotherShortcut() throws {
+        let session = VNCSession.demo()
+        let intent = session.liveMic.intentGeneration
+        let ticket = session.voicePreparation.dictationTicket(intent: intent)
+        session.enterVoiceDeck()
+        #expect(!session.voicePreparation.accepts(ticket, intent: intent))
+        let started = session.voicePreparation.begin()
+        let opening = try #require(started)
+        session.voicePreparation.finish(opening, opened: true)
+        session.enterVoiceDeck()
+        #expect(session.voicePreparation.stage == .ready)
+        #expect(!session.liveMic.isOn)
+        #expect(!session.dictation.isOn)
+    }
+
+    @Test func inactiveDuringReceiverLookupRevokesTheStartEvenWithAPendingPermissionCallback() {
+        let session = VNCSession.demo()
+        let intent = session.liveMic.intentGeneration
+        session.voicePermissionGeneration = intent
+        session.suspendVoiceInput()
+        #expect(session.voicePermissionPending)
+        session.voiceStartGeneration = intent
+        session.suspendVoiceInput()
+        #expect(!session.voicePermissionPending)
+        #expect(!session.voiceStartPending)
+        #expect(session.liveMic.intentGeneration != intent)
+        #expect(!session.liveMic.isOn)
+    }
+
+    @Test func pendingLiveMicBlocksDictationBeforePermissionOrCapture() {
+        let session = VNCSession.demo()
+        session.voicePermissionGeneration = session.liveMic.intentGeneration
+        session.toggleDictation()
+        #expect(session.dictation.state == .off)
+        #expect(session.toast?.text == "Stop Live Mic before using Dictate.")
+        session.voicePermissionGeneration = nil
+        session.voiceStartGeneration = session.liveMic.intentGeneration
+        session.toggleDictation()
+        #expect(session.dictation.state == .off)
+    }
+
+    @Test func stopInvalidatesPreflightEvenBeforeCaptureStarts() {
+        let mic = LiveMicrophone()
+        let intent = mic.intentGeneration
+        mic.stop()
+        #expect(mic.intentGeneration != intent)
+        #expect(mic.state == .off)
+        #expect(!mic.hasSession)
+    }
+
+
+    @Test func stopClearsOnlyTheCurrentPermissionAndStartIntent() {
+        let session = VNCSession.demo()
+        let old = session.liveMic.intentGeneration
+        session.voiceStartGeneration = old
+        session.voicePermissionGeneration = old
+        #expect(session.voiceStartPending)
+        #expect(session.voicePermissionPending)
+        session.stopLiveMic()
+        #expect(!session.voiceStartPending)
+        #expect(!session.voicePermissionPending)
+        session.voicePermissionGeneration = session.liveMic.intentGeneration
+        #expect(session.voicePermissionPending)
+        #expect(session.voicePermissionGeneration != old)
+    }
+
+    @Test func muteRejectsOldReadyAndStopClearsResumeIntent() throws {
+        var mic = LiveMicLifecycle()
+        let firstValue = mic.begin()
+        let first = try #require(firstValue)
+        let accepted3 = mic.markLive(first)
+        #expect(accepted3)
+        let accepted4 = mic.end(.muted, reason: .explicitStop)
+        #expect(accepted4)
+        #expect(mic.state == .muted)
+        #expect(!mic.isOn)
+        let accepted5 = !mic.markLive(first)
+        #expect(accepted5)
+        let unmuteValue = mic.begin()
+        let unmute = try #require(unmuteValue)
+        #expect(unmute != first)
+        let accepted6 = mic.end(.off, reason: .explicitStop)
+        #expect(accepted6)
+        let accepted7 = !mic.markLive(unmute)
+        #expect(accepted7)
+        #expect(mic.state == .off)
     }
 }

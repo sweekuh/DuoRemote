@@ -5,8 +5,8 @@ Read this before changing code. It's for AI coding agents (Claude Code, Codex, C
 
 ## What this is
 
-DuoRemote: an iOS/iPadOS VNC client for macOS Screen Sharing, built for iPhone Duo (laptop pose, the fold) as well as
-iPhone and iPad. Swift 6, SwiftUI with UIKit where needed, Metal for the remote screen. No third-party SDKs.
+Distant Tap is an iPhone and iPad client for macOS Screen Sharing with support for iPhone Duo laptop pose.
+The project, scheme and module are still named DuoRemote. Swift 6, SwiftUI with UIKit where needed, Metal for the remote screen. No third-party SDKs.
 
 ## Build and test
 

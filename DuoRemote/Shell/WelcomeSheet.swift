@@ -50,50 +50,29 @@ struct WelcomeSheet: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: "macbook.and.iphone")
-                .font(.system(size: 30, weight: .medium))
-                .foregroundStyle(.white)
-                .frame(width: 64, height: 64)
-                .background(Color.accentColor, in: .rect(cornerRadius: 20, style: .continuous))
-                .accessibilityHidden(true)
-            Text("Welcome to \(AppInfo.name)")
+            TapMark(size: 64)
+            Text("\(AppInfo.name) guide")
                 .font(.system(.largeTitle, design: .rounded, weight: .bold))
-            Text("See and control your Mac from your \(AppInfo.device), using the Screen Sharing built into macOS. There is nothing to install on the Mac.")
+            Text("Control your Mac from your \(AppInfo.device) with built-in Screen Sharing. You don’t need a separate Mac app for desktop access.")
                 .font(.body)
                 .foregroundStyle(.secondary)
         }
     }
 
     private var setupCard: some View {
-        WelcomeCard(title: "Set up in 3 steps", symbol: "list.number") {
-            VStack(alignment: .leading, spacing: 16) {
-                step(1, "Let the Mac share its screen", LocalizedStringKey(SetupText.shareScreen))
-                step(2, "Connect the two", LocalizedStringKey(SetupText.connect(AppInfo.device)))
-                step(3, "Add your Mac", LocalizedStringKey(SetupText.addMac))
-            }
+        WelcomeCard(title: "Connect your Mac", symbol: "desktopcomputer") {
+            GettingStartedSteps()
+            Text("If Remote Management is already on, check that your account can observe and control the Mac there instead.")
+                .font(.subheadline).foregroundStyle(.secondary)
         }
-    }
-
-    private func step(_ n: Int, _ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Text("\(n)")
-                .font(.subheadline.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(Color.accentColor, in: .circle)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.subheadline.weight(.semibold))
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
     }
 
     /// What an admin would tell someone answering a Mac's dialogs from a phone.
     private var popUpsCard: some View {
         WelcomeCard(title: "Answering pop-ups", symbol: "macwindow") {
             VStack(alignment: .leading, spacing: 12) {
-                point("**Buttons for pop-ups:** when a dialog appears, a picture of it and its buttons show under the Control switch, in the Mac's order. Tap one to click it on the Mac; that takes control if you were only watching. Tap the picture to zoom to the dialog. It reads English button labels, on this \(AppInfo.device) only, and keeps nothing; turn it off in Settings.")
+                point("**Check the dialog first.** Tap its preview to zoom in. Tapping a button takes control and clicks it on your Mac, even while observing.")
+                point("**Buttons for pop-ups** works with English labels. It reads them on this \(AppInfo.device) without saving the picture. You can turn it off in Settings.")
                 point("**Return** presses the highlighted (blue) button. **esc** presses Cancel.")
                 point("**Password prompts:** tap **Type Mac password** (after Face ID it types the saved one into macOS's own password prompts, when the prompt is the Mac's active window) or **Type password** on the pop-up, or click the password field. Typing is hidden, and iOS Passwords can fill it from the key above the keyboard. Press Return to send it.")
                 point("**Tab between buttons:** on the Mac, turn on Keyboard navigation (System Settings → Keyboard). Then **tab** moves between a dialog's buttons and **space** presses the outlined one.")
@@ -144,7 +123,7 @@ struct WelcomeSheet: View {
                 }
                 Divider()
                 Label {
-                    Text(LocalizedStringKey(SetupText.observeControl))
+                    Text("**Observe first.** Pinch to zoom and drag to look around. Tap Observing to take control. An orange edge shows when you can click and type.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } icon: {
@@ -181,9 +160,9 @@ struct WelcomeSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 point("macOS Screen Sharing doesn't encrypt what's on your screen or what you type, beyond the sign-in. Use Tailscale or a network you trust.")
                 point("The app can't verify the identity of the Mac it connects to. If you connect outside Tailscale, a fake server on that network could capture the password.")
-                point("So a saved password is sent only when your Mac is reached through Tailscale. Anywhere else, the app asks first.")
+                point("By default, automatic sign-in requires Tailscale and a Mac login prompt. **Allow outside Tailscale** also permits other networks and plain VNC passwords.")
                 point("A password is kept only if you turn on Remember password, and then only in the Keychain on this \(AppInfo.device). Typing it on the Mac needs Face ID or your passcode each time.")
-                point("No accounts, no analytics, no servers.")
+                point("You don’t need a \(AppInfo.name) account. The app doesn’t track your usage.")
             }
         }
     }
@@ -214,15 +193,32 @@ private struct WelcomeCard<Content: View>: View {
 }
 
 
-/// Setup and help copy shared by the welcome sheet and the empty hosts screen.
-nonisolated enum SetupText {
-    static let shareScreen = "On your Mac, open System Settings → General → Sharing. Turn on Remote Management (or Screen Sharing), click ⓘ, and add your account under Allow access for."
-
-    static func connect(_ device: String) -> String {
-        "Install [Tailscale](https://tailscale.com) on your Mac and \(device) to connect from anywhere, or put both on the same network. With Tailscale, turn on MagicDNS so you can use the name of your Mac instead of its IP address."
+/// The first-run card and the setup guide share the same instructions.
+struct GettingStartedSteps: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            step("desktopcomputer", "Turn on Screen Sharing",
+                 "On your Mac, go to System Settings → General → Sharing. Enable Screen Sharing and allow access for your account.")
+            step("network", "Choose a network",
+                 "Use a trusted local network. Away from home, connect both devices to [Tailscale](https://tailscale.com).")
+            step("person.crop.circle", "Sign in to your Mac",
+                 "Tap Add Mac. Find a nearby Mac or enter its address, then use your Mac login.")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    static let addMac = "Tap Add Mac. Use your Mac account name and its login password, even if your Mac logs in automatically."
-
-    static let observeControl = "**Observing, then Controlling.** Every connection starts by only showing the Mac: taps and typing stay on this device, and when zoomed in a drag looks around. Tap Observing at the top of the screen to control the Mac; an orange edge means you're in control."
+    private func step(_ symbol: String, _ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: symbol)
+                .font(.title3.weight(.medium))
+                .foregroundStyle(.tint)
+                .frame(width: 38, height: 38)
+                .background(.tint.opacity(0.10), in: .rect(cornerRadius: 12))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+    }
 }

@@ -87,6 +87,21 @@ nonisolated struct LiveMicFramer {
     }
 }
 
+/// Anchor to the audio clock so small scheduling delays don't compound. After a
+/// stall, restart the cadence instead of flushing queued audio into the Mac's short buffer.
+nonisolated struct LiveMicPacer {
+    private var next: ContinuousClock.Instant?
+
+    mutating func deadline(after send: ContinuousClock.Instant) -> ContinuousClock.Instant {
+        let interval = Duration.milliseconds(20)
+        let target = (next ?? send) + interval
+        // Compensate for timer jitter by at most half a frame. Never send back-to-back.
+        let deadline = target <= send ? send + interval : max(target, send + .milliseconds(10))
+        next = deadline
+        return deadline
+    }
+}
+
 nonisolated private struct TimedMicFrame: Sendable {
     let bytes: Data
     let capturedAt = DispatchTime.now().uptimeNanoseconds
@@ -145,6 +160,10 @@ nonisolated struct LiveMicInputIdentity: Equatable, Sendable {
 
     let ports: [Port]
 
+    var isSingleBuiltInMic: Bool {
+        ports.count == 1 && ports[0].kind == AVAudioSession.Port.builtInMic.rawValue
+    }
+
     init?(ports: [Port]) {
         guard !ports.isEmpty, ports.allSatisfy({ !$0.uid.isEmpty && !$0.kind.isEmpty }),
               Set(ports.map(\.uid)).count == ports.count else { return nil }
@@ -153,15 +172,54 @@ nonisolated struct LiveMicInputIdentity: Equatable, Sendable {
 }
 
 nonisolated enum LiveMicAudioPolicy {
-    static func routeStopReason(captured: LiveMicInputIdentity?, before: LiveMicInputIdentity?,
-                                after: LiveMicInputIdentity?) -> LiveMicLifecycle.StopReason? {
-        guard let captured, let before, let after else { return .audioRouteUnverified }
-        return captured == after && before == after ? nil : .audioRouteChanged
+    typealias StopReason = LiveMicLifecycle.StopReason
+
+    static func startupInput(activated: [LiveMicInputIdentity.Port], atNode: [LiveMicInputIdentity.Port])
+        throws(StopReason) -> LiveMicInputIdentity {
+        // An empty activation snapshot can settle as the engine opens its input node.
+        if activated.isEmpty {
+            guard !atNode.isEmpty else { throw .audioRouteUnverified(.noInput) }
+            guard let input = LiveMicInputIdentity(ports: atNode), input.isSingleBuiltInMic else {
+                throw .audioRouteUnverified(.activation)
+            }
+            return input
+        }
+        guard let input = LiveMicInputIdentity(ports: activated) else { throw .audioRouteUnverified(.activation) }
+        if let reason = inputStopReason(captured: input, after: LiveMicInputIdentity(ports: atNode), check: .activation) {
+            throw reason
+        }
+        return input
     }
 
-    static func configurationStopReason(captured: LiveMicInputIdentity?, after: LiveMicInputIdentity?,
-                                        captureStarted: Bool, engineRunning: Bool) -> LiveMicLifecycle.StopReason? {
-        if let reason = routeStopReason(captured: captured, before: captured, after: after) { return reason }
+    static func inputStopReason(captured: LiveMicInputIdentity, after: LiveMicInputIdentity?,
+                                check: LiveMicLifecycle.InputCheck) -> StopReason? {
+        guard let after else { return .audioRouteUnverified(check) }
+        return captured == after ? nil : .audioRouteChanged
+    }
+
+    static func routeStopReason(captured: LiveMicInputIdentity?, before: [LiveMicInputIdentity.Port]?,
+                                after: LiveMicInputIdentity?, event: AVAudioSession.RouteChangeReason? = nil,
+                                settlingBeforeStart: Bool = false) -> StopReason? {
+        guard let captured else { return .audioRouteUnverified(.activation) }
+        if let reason = inputStopReason(captured: captured, after: after, check: .current) { return reason }
+        // Activating .record can report a prior output-only route. Before the engine starts,
+        // verify the built-in input again at both engine boundaries instead of inferring a switch.
+        if settlingBeforeStart, captured.isSingleBuiltInMic, before?.isEmpty != false,
+           event == .categoryChange || event == .routeConfigurationChange { return nil }
+        // The current input can match after a switch away and back. A reason alone cannot prove continuity.
+        guard let before else { return .audioRouteUnverified(.previous(.unavailable, event)) }
+        guard let previous = LiveMicInputIdentity(ports: before) else {
+            return .audioRouteUnverified(.previous(before.isEmpty ? .empty : .ambiguous, event))
+        }
+        return previous == captured ? nil : .audioRouteChanged
+    }
+
+    static func configurationStopReason(captured: LiveMicInputIdentity, ports: [LiveMicInputIdentity.Port],
+                                        captureStarted: Bool, engineRunning: Bool) -> StopReason? {
+        // Only defer an empty preparation snapshot. Both engine boundaries still require a match.
+        if !captureStarted && !engineRunning && ports.isEmpty && captured.isSingleBuiltInMic { return nil }
+        if let reason = inputStopReason(captured: captured, after: LiveMicInputIdentity(ports: ports),
+                                        check: captureStarted ? .running : .preparing) { return reason }
         return captureStarted && !engineRunning ? .audioConfigurationChanged : nil
     }
 
@@ -177,7 +235,7 @@ nonisolated enum LiveMicAudioPolicy {
 /// Attempt-scoped metadata only; never audio, endpoints, or remote error text.
 nonisolated struct LiveMicLifecycle {
     enum State: Equatable {
-        case off, connecting, live, failed(String)
+        case off, connecting, live, muted, failed(String)
     }
 
     private(set) var state: State = .off
@@ -185,12 +243,52 @@ nonisolated struct LiveMicLifecycle {
     private(set) var lastStopReason: StopReason?
     private(set) var generation = 0
 
-    enum StopReason: Equatable, Sendable {
-        case explicitStop, audioInterruption, audioRouteChanged, audioRouteUnverified, audioConfigurationChanged
+    enum PreviousInputIssue: String, Sendable {
+        case unavailable = "The previous audio route was unavailable."
+        case empty = "The previous audio route listed no inputs."
+        case ambiguous = "The previous microphone identity was ambiguous."
+
+        func detail(for event: AVAudioSession.RouteChangeReason?) -> String {
+            let label: String
+            switch event {
+            case .categoryChange: label = "Audio category changed"
+            case .routeConfigurationChange: label = "Route configuration changed"
+            case .newDeviceAvailable: label = "New audio device available"
+            case .oldDeviceUnavailable: label = "Prior audio device unavailable"
+            case .override: label = "Audio route overridden"
+            case .wakeFromSleep: label = "Phone woke from sleep"
+            case .noSuitableRouteForCategory: label = "No suitable audio route"
+            case .unknown: label = "Route cause unknown"
+            case nil: label = "Route reason unavailable"
+            @unknown default: label = "Route cause unknown"
+            }
+            return rawValue + " " + label + "."
+        }
+    }
+
+    enum InputCheck: Equatable, Sendable {
+        case noInput, activation, preparing, prepared, started, current, running
+        case previous(PreviousInputIssue, AVAudioSession.RouteChangeReason?)
+    }
+
+    enum StopReason: Error, Equatable, Sendable {
+        case explicitStop, audioInterruption, audioRouteChanged, audioRouteUnverified(InputCheck), audioConfigurationChanged
         case sessionEnded, controlLost, appInactive, appBackgrounded, macLocked, screenClosed
         case pairingRemoved, dictationStarted, eligibilityLost, permissionDenied, audioUnavailable
         case receiverNotReady, receiverMessageUnexpected, receiverHandshakeTimedOut
+        case receiverUnauthorized, receiverBusy, receiverUnreachable, peerUnverified
+        case activationFailed, invalidFormat, engineStartFailed
         case remoteSocketClosed(code: Int), networkError(code: Int), unknown
+
+        static func openingFailure(status: Int?, closeCode: URLSessionWebSocketTask.CloseCode, error: (any Error)?) -> Self {
+            switch status {
+            case 401, 403: return .receiverUnauthorized
+            case 409: return .receiverBusy
+            default:
+                let cause = transport(closeCode: closeCode, error: error)
+                return cause == .unknown ? .receiverUnreachable : cause
+            }
+        }
 
         static func transport(closeCode: URLSessionWebSocketTask.CloseCode, error: (any Error)?) -> Self {
             if closeCode != .invalid { return .remoteSocketClosed(code: closeCode.rawValue) }
@@ -211,11 +309,18 @@ nonisolated struct LiveMicLifecycle {
             case .explicitStop: return nil
             case .audioInterruption: detail = "iPhone audio was interrupted."
             case .audioRouteChanged: detail = "The iPhone microphone input changed."
-            case .audioRouteUnverified: detail = "The iPhone microphone input could not be verified."
+            case .audioRouteUnverified(.noInput): detail = "The iPhone reported no microphone input at startup."
+            case .audioRouteUnverified(.activation): detail = "The iPhone couldn’t identify a stable microphone input at startup."
+            case .audioRouteUnverified(.preparing): detail = "The iPhone couldn’t identify the mic while preparing audio."
+            case .audioRouteUnverified(.prepared): detail = "The iPhone couldn’t identify the mic before the engine started."
+            case .audioRouteUnverified(.started): detail = "The iPhone couldn’t identify the mic after the engine started."
+            case let .audioRouteUnverified(.previous(issue, event)): detail = issue.detail(for: event)
+            case .audioRouteUnverified(.current): detail = "The iPhone didn’t identify the current microphone input."
+            case .audioRouteUnverified(.running): detail = "The iPhone couldn’t identify the mic during audio reconfiguration."
             case .audioConfigurationChanged: detail = "The iPhone audio engine stopped."
             case .sessionEnded: detail = "The remote session ended."
             case .controlLost: detail = "Control was turned off."
-            case .appInactive, .appBackgrounded: detail = "DuoComputer left the active screen."
+            case .appInactive, .appBackgrounded: detail = "\(AppInfo.name) is no longer active."
             case .macLocked: detail = "The Mac was locked."
             case .screenClosed: detail = "The remote screen was closed."
             case .pairingRemoved: detail = "The saved receiver was removed."
@@ -223,14 +328,25 @@ nonisolated struct LiveMicLifecycle {
             case .eligibilityLost: detail = "This session is no longer eligible for Live Mic."
             case .permissionDenied: detail = "Microphone permission was not granted."
             case .audioUnavailable: detail = "The iPhone microphone could not start."
+            case .receiverUnauthorized: detail = "The receiver rejected access. Check the saved pairing token."
+            case .receiverBusy: detail = "Another microphone connection is already using the receiver."
+            case .receiverUnreachable: detail = "Couldn’t open the private microphone link. Check the receiver address and Tailscale."
+            case .peerUnverified: detail = "The receiver couldn’t be verified as this Mac on Tailscale."
+            case .activationFailed: detail = "iPhone audio couldn’t activate. End any call or other microphone use first."
+            case .invalidFormat: detail = "The iPhone microphone didn’t supply a usable audio format."
+            case .engineStartFailed: detail = "The iPhone audio engine couldn’t start."
             case .receiverNotReady: detail = "The receiver did not report ready."
             case .receiverMessageUnexpected: detail = "The receiver sent an unexpected response."
             case .receiverHandshakeTimedOut: detail = "The receiver did not answer in time."
+            case .remoteSocketClosed(code: 1008): detail = "The receiver timed out waiting for audio or Mac output, or reached its session limit."
+            case .remoteSocketClosed(code: 1011): detail = "The Mac’s audio output was unavailable."
+            case .remoteSocketClosed(code: 1003): detail = "The receiver rejected the audio format."
+            case .remoteSocketClosed(code: 1013): detail = "The receiver is busy."
             case .remoteSocketClosed: detail = "The receiver connection closed."
             case .networkError: detail = "The microphone link reported a network error."
             case .unknown: detail = "The cause is unknown."
             }
-            return "Live Mic stopped. " + detail + " Tap Live Mic to start again."
+            return "Live Mic stopped. " + detail + " Open Voice to start again."
         }
     }
 
@@ -272,10 +388,13 @@ nonisolated struct LiveMicLifecycle {
     private var lifecycle = LiveMicLifecycle()
     var state: State { lifecycle.state }
     var isOn: Bool { lifecycle.isOn }
+    var hasSession: Bool { isOn || state == .muted }
+    private(set) var hasSentAudio = false
+    private(set) var intentGeneration = 0
     var lastStopReason: StopReason? { lifecycle.lastStopReason }
     private var stopNoticeDismissed = false
     var stopNotice: String? {
-        guard !isOn, !stopNoticeDismissed else { return nil }
+        guard !hasSession, !stopNoticeDismissed else { return nil }
         if let notice = lastStopReason?.notice { return notice }
         if case let .failed(message) = state { return message }
         return nil
@@ -290,6 +409,7 @@ nonisolated struct LiveMicLifecycle {
     @ObservationIgnored private var sink: AsyncStream<TimedMicFrame>.Continuation?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var audioSessionActive = false
+    @ObservationIgnored private var settlingAttempt: Int?
 
     init() {}
 
@@ -321,13 +441,24 @@ nonisolated struct LiveMicLifecycle {
 
     func stop() { stop(reason: .explicitStop) }
 
-    func stop(reason: StopReason) { end(.off, reason: reason) }
+    func stop(reason: StopReason) {
+        intentGeneration += 1
+        end(.off, reason: reason)
+    }
+
+    func mute() {
+        guard state == .live else { return }
+        intentGeneration += 1
+        end(.muted, reason: .explicitStop)
+    }
 
     func dismissStopNotice() {
         guard !isOn else { return }
         stop()
         stopNoticeDismissed = true
     }
+
+    func preparePermissionForExplicitStart() async -> Bool { await recordingPermission() }
 
     private func recordingPermission() async -> Bool {
         #if DEBUG
@@ -349,7 +480,7 @@ nonisolated struct LiveMicLifecycle {
         guard isCurrent(current) else { return }
         let allowed = await stillAllowed()
         guard isCurrent(current) else { return }
-        guard allowed else { end(.failed("The microphone link must reach this Mac over Tailscale."), reason: .eligibilityLost, current: current); return }
+        guard allowed else { end(.failed("The microphone link must reach this Mac over Tailscale."), reason: .peerUnverified, current: current); return }
 
         guard await recordingPermission() else {
             if isCurrent(current) { end(.failed("Allow microphone access in iPhone Settings."), reason: .permissionDenied, current: current) }
@@ -358,7 +489,7 @@ nonisolated struct LiveMicLifecycle {
         guard isCurrent(current) else { return }
         let routeStillAllowed = await stillAllowed()
         guard isCurrent(current) else { return }
-        guard routeStillAllowed else { end(.failed("The microphone link must reach this Mac over Tailscale."), reason: .eligibilityLost, current: current); return }
+        guard routeStillAllowed else { end(.failed("The microphone link must reach this Mac over Tailscale."), reason: .peerUnverified, current: current); return }
 
         let (opening, openSignal) = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingNewest(1))
         let delegate = MicSocketDelegate(opened: openSignal)
@@ -381,7 +512,8 @@ nonisolated struct LiveMicLifecycle {
         var connection = opening.makeAsyncIterator()
         guard await connection.next() == true, isCurrent(current) else {
             if isCurrent(current) { end(.failed("Couldn’t connect to the Mac’s microphone receiver."),
-                                        reason: .transport(closeCode: socket.closeCode, error: socket.error), current: current) }
+                                        reason: .openingFailure(status: (socket.response as? HTTPURLResponse)?.statusCode,
+                                                                closeCode: socket.closeCode, error: socket.error), current: current) }
             return
         }
 
@@ -392,20 +524,8 @@ nonisolated struct LiveMicLifecycle {
                 return
             }
             guard mayCapture() else { end(.off, reason: .eligibilityLost, current: current); return }
-            // A hardware tap may deliver several frames in one callback. Keep one short burst,
-            // never a growing queue when the socket cannot keep up.
-            let (frames, sink) = AsyncStream.makeStream(of: TimedMicFrame.self, bufferingPolicy: .bufferingNewest(6))
-            self.sink = sink
-            do {
-                try startAudio(feeding: sink, current: current)
-            } catch {
-                let reason = (error as? CaptureError)?.stopReason ?? .audioUnavailable
-                end(.failed("Live microphone stopped. Tap to start again."), reason: reason, current: current)
-                return
-            }
             watchdog?.cancel()
             watchdog = nil
-            guard isCurrent(current), lifecycle.markLive(current) else { return }
             closed = Task { [weak self] in
                 // No application messages after ready. An unexpected message or an ended
                 // receive both terminate the local mic, even if the sender is idle.
@@ -419,9 +539,28 @@ nonisolated struct LiveMicLifecycle {
                 guard !Task.isCancelled, let self, self.isCurrent(current) else { return }
                 self.end(.failed("Live microphone disconnected. Tap to start again."), reason: reason, current: current)
             }
+            // A hardware tap may deliver several frames in one callback. Keep one short burst,
+            // never a growing queue when the socket cannot keep up.
+            let (frames, sink) = AsyncStream.makeStream(of: TimedMicFrame.self, bufferingPolicy: .bufferingNewest(6))
+            self.sink = sink
+            do {
+                try await startAudio(feeding: sink, current: current, mayCapture: mayCapture)
+            } catch {
+                let reason = (error as? StopReason) ?? .audioUnavailable
+                end(.failed("Live microphone stopped. Tap to start again."), reason: reason, current: current)
+                return
+            }
+            guard isCurrent(current), lifecycle.markLive(current) else { return }
+            var pacer = LiveMicPacer()
             for await frame in frames {
                 guard isCurrent(current) else { return }
-                if frame.isFresh { try await socket.send(.data(frame.bytes)) }
+                guard mayCapture() else { end(.off, reason: .eligibilityLost, current: current); return }
+                guard frame.isFresh else { continue }
+                let next = pacer.deadline(after: .now)
+                try await socket.send(.data(frame.bytes))
+                guard isCurrent(current) else { return }
+                if !hasSentAudio { hasSentAudio = true }
+                try await Task.sleep(until: next, tolerance: .zero, clock: .continuous)
             }
         } catch {
             if isCurrent(current) { end(.failed("Live microphone stopped. Tap to start again."),
@@ -431,13 +570,18 @@ nonisolated struct LiveMicLifecycle {
 
     private func isCurrent(_ current: Int) -> Bool { lifecycle.isCurrent(current) && !Task.isCancelled }
 
-    nonisolated private static func inputIdentity(_ route: AVAudioSessionRouteDescription) -> LiveMicInputIdentity? {
-        LiveMicInputIdentity(ports: route.inputs.map {
+    nonisolated private static func inputPorts(_ route: AVAudioSessionRouteDescription) -> [LiveMicInputIdentity.Port] {
+        route.inputs.map {
             .init(uid: $0.uid, kind: $0.portType.rawValue, dataSourceID: $0.selectedDataSource?.dataSourceID.intValue)
-        })
+        }
     }
 
-    private func startAudio(feeding sink: AsyncStream<TimedMicFrame>.Continuation, current: Int) throws {
+    nonisolated private static func inputIdentity(_ route: AVAudioSessionRouteDescription) -> LiveMicInputIdentity? {
+        LiveMicInputIdentity(ports: inputPorts(route))
+    }
+
+    private func startAudio(feeding sink: AsyncStream<TimedMicFrame>.Continuation, current: Int,
+                            mayCapture: () -> Bool) async throws {
         #if DEBUG
         if let syntheticFixture {
             var framer = LiveMicFramer()
@@ -448,20 +592,12 @@ nonisolated struct LiveMicLifecycle {
         }
         #endif
         let audio = AVAudioSession.sharedInstance()
-        try audio.setCategory(.record, mode: .measurement)
-        try audio.setPreferredIOBufferDuration(0.02)
-        try audio.setActive(true)
+        do {
+            try audio.setCategory(.record, mode: .measurement)
+            try audio.setPreferredIOBufferDuration(0.02)
+            try audio.setActive(true)
+        } catch { throw StopReason.activationFailed }
         audioSessionActive = true
-        guard let capturedInput = Self.inputIdentity(audio.currentRoute) else {
-            throw CaptureError.route(.audioRouteUnverified)
-        }
-        let engine = AVAudioEngine()
-        let node = engine.inputNode
-        let from = node.outputFormat(forBus: 0)
-        guard let converter = MicConverter(from: from) else { throw CaptureError.unavailable }
-        node.installTap(onBus: 0, bufferSize: AVAudioFrameCount(max(1, min(4096, from.sampleRate / 50))),
-                        format: from) { @Sendable buffer, _ in converter.receive(buffer, feeding: sink) }
-        self.engine = engine
         let center = NotificationCenter.default
         observers = [
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: audio, queue: .main) { [weak self] notification in
@@ -472,14 +608,39 @@ nonisolated struct LiveMicLifecycle {
                     self.end(.off, reason: reason, current: current)
                 }
             },
+        ]
+        let activated = Self.inputPorts(audio.currentRoute)
+        let engine = AVAudioEngine()
+        let node = engine.inputNode
+        var from = node.outputFormat(forBus: 0)
+        var atNode = Self.inputPorts(audio.currentRoute)
+        if activated.isEmpty && atNode.isEmpty {
+            // There is no baseline yet. Allow one bounded read before installing any tap.
+            try await Task.sleep(for: .milliseconds(150))
+            guard isCurrent(current) else { throw CancellationError() }
+            guard mayCapture() else { throw StopReason.eligibilityLost }
+            from = node.outputFormat(forBus: 0)
+            atNode = Self.inputPorts(audio.currentRoute)
+        }
+        let capturedInput = try LiveMicAudioPolicy.startupInput(activated: activated, atNode: atNode)
+        guard let converter = MicConverter(from: from) else { throw StopReason.invalidFormat }
+        // AVAudioNode supports 100–400 ms taps. One minimum-size tap spans five wire frames.
+        node.installTap(onBus: 0, bufferSize: AVAudioFrameCount((from.sampleRate / 10).rounded(.up)),
+                        format: from) { @Sendable buffer, _ in converter.receive(buffer, feeding: sink) }
+        self.engine = engine
+        observers += [
             center.addObserver(forName: AVAudioSession.routeChangeNotification, object: audio, queue: .main) { [weak self] notification in
-                let previous = (notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)
-                    .flatMap(Self.inputIdentity)
+                let rawPrevious = notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey]
+                let previous = (rawPrevious as? AVAudioSessionRouteDescription).map(Self.inputPorts)
+                let malformed = rawPrevious != nil && previous == nil
+                let event = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)
+                    .flatMap { AVAudioSession.RouteChangeReason(rawValue: $0.uintValue) }
                 MainActor.assumeIsolated {
                     guard let self, self.lifecycle.isCurrent(current),
                           let reason = LiveMicAudioPolicy.routeStopReason(
                         captured: capturedInput, before: previous,
-                        after: Self.inputIdentity(audio.currentRoute)
+                        after: Self.inputIdentity(audio.currentRoute), event: event,
+                        settlingBeforeStart: !malformed && self.settlingAttempt == current && self.engine?.isRunning == false
                     ) else { return }
                     self.end(.off, reason: reason, current: current)
                 }
@@ -488,7 +649,7 @@ nonisolated struct LiveMicLifecycle {
                 MainActor.assumeIsolated {
                     guard let self, self.lifecycle.isCurrent(current),
                           let reason = LiveMicAudioPolicy.configurationStopReason(
-                        captured: capturedInput, after: Self.inputIdentity(audio.currentRoute),
+                        captured: capturedInput, ports: Self.inputPorts(audio.currentRoute),
                         captureStarted: self.state == .live,
                         engineRunning: engine?.isRunning == true
                     ) else { return }
@@ -496,17 +657,36 @@ nonisolated struct LiveMicLifecycle {
                 }
             },
         ]
+        if capturedInput.isSingleBuiltInMic { settlingAttempt = current }
         engine.prepare()
-        try engine.start()
-        guard engine.isRunning else { throw CaptureError.unavailable }
-        if let reason = LiveMicAudioPolicy.routeStopReason(
-            captured: capturedInput, before: capturedInput, after: Self.inputIdentity(audio.currentRoute)
-        ) { throw CaptureError.route(reason) }
+        guard isCurrent(current) else { throw CancellationError() }
+        if settlingAttempt == current {
+            // Drain activation callbacks on the main actor with the engine stopped. Keep this
+            // well inside the receiver's 1.5 s first-frame deadline. No frames are sent here.
+            try await Task.sleep(for: .milliseconds(250))
+            guard isCurrent(current) else { throw CancellationError() }
+            settlingAttempt = nil
+        }
+        guard mayCapture() else { throw StopReason.eligibilityLost }
+        if let reason = LiveMicAudioPolicy.inputStopReason(
+            captured: capturedInput, after: Self.inputIdentity(audio.currentRoute), check: .prepared
+        ) { throw reason }
+        do { try engine.start() } catch { throw StopReason.engineStartFailed }
+        guard isCurrent(current) else {
+            engine.stop()
+            throw CancellationError()
+        }
+        guard engine.isRunning else { throw StopReason.engineStartFailed }
+        if let reason = LiveMicAudioPolicy.inputStopReason(
+            captured: capturedInput, after: Self.inputIdentity(audio.currentRoute), check: .started
+        ) { throw reason }
     }
 
     private func end(_ next: State, reason: StopReason, current: Int? = nil) {
         guard lifecycle.end(next, reason: reason, attempt: current) else { return }
         stopNoticeDismissed = false
+        settlingAttempt = nil
+        hasSentAudio = false
         run?.cancel(); run = nil
         watchdog?.cancel(); watchdog = nil
         closed?.cancel(); closed = nil
@@ -526,16 +706,5 @@ nonisolated struct LiveMicLifecycle {
         engine = nil
         if audioSessionActive { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
         audioSessionActive = false
-    }
-
-    private enum CaptureError: Error {
-        case unavailable, route(StopReason)
-
-        var stopReason: StopReason {
-            switch self {
-            case .unavailable: .audioUnavailable
-            case let .route(reason): reason
-            }
-        }
     }
 }
