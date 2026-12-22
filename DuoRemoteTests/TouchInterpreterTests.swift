@@ -1238,6 +1238,16 @@ struct LiveMicPolicyTests {
                 == "wss://other.example-tailnet.ts.net:9451/v1/live-mic")
     }
 
+    @Test func audioPacingAbsorbsJitterAndResetsAfterAStall() {
+        var pacer = LiveMicPacer()
+        let start = ContinuousClock.now
+        #expect(pacer.deadline(after: start) == start + .milliseconds(20))
+        #expect(pacer.deadline(after: start + .milliseconds(29)) == start + .milliseconds(40))
+        #expect(pacer.deadline(after: start + .milliseconds(59)) == start + .milliseconds(69))
+        #expect(pacer.deadline(after: start + .milliseconds(200)) == start + .milliseconds(220))
+        #expect(pacer.deadline(after: start + .milliseconds(220)) == start + .milliseconds(240))
+    }
+
     @Test func dividesOddSizedChunksIntoExactWireFrames() {
         var framer = LiveMicFramer()
         let bytes = Data((0..<1600).map { UInt8(truncatingIfNeeded: $0) })
@@ -1826,6 +1836,58 @@ struct LiveMicForwardingEntryTests {
         print("SYNTHETIC_FORWARDING_RESULT " + (String(data: data, encoding: .utf8) ?? "{}"))
     }
 
+    @Test func batchedTapBuffersReachReceiverAtAudioRate() async throws {
+        _ = try await stats(reset: true)
+        let address = try #require(ProcessInfo.processInfo.environment["DUO_MIC_FIXTURE_WS"])
+        let endpoint = try #require(URL(string: address))
+        var deliver: (@MainActor (Data) -> Void)?
+        let mic = try #require(LiveMicrophone(syntheticEndpointForTesting: endpoint) { feed in
+            deliver = feed
+            return { deliver = nil }
+        })
+        defer { mic.stop() }
+        mic.start(destination: try destination(), stillAllowed: { true }, mayCapture: { true })
+        try await wait { deliver != nil }
+        #expect(!mic.hasSentAudio)
+        let start = ContinuousClock.now
+        // 20 callbacks containing 100 ms of continuous, synthetic mono PCM each.
+        for n in 1...20 {
+            deliver?(Data(repeating: 1, count: 5 * LiveMicFramer.bytesPerFrame))
+            try await Task.sleep(until: start + .milliseconds(100 * n), clock: .continuous)
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        let result = try await stats()
+        try record(result, testCase: "batched_tap")
+        #expect(result.active && result.connections == 1)
+        #expect((97...100).contains(result.burst1Frames))
+        #expect(mic.hasSentAudio)
+        #expect(mic.state == .live)
+        mic.stop()
+        try await wait { try await !stats().active }
+    }
+
+    @Test func eligibilityLossDuringABatchDiscardsPendingAudio() async throws {
+        _ = try await stats(reset: true)
+        let address = try #require(ProcessInfo.processInfo.environment["DUO_MIC_FIXTURE_WS"])
+        let endpoint = try #require(URL(string: address))
+        let mic = try #require(LiveMicrophone(syntheticEndpointForTesting: endpoint) { feed in
+            feed(Data(repeating: 1, count: 6 * LiveMicFramer.bytesPerFrame))
+            return {}
+        })
+        defer { mic.stop() }
+        // Revoke eligibility immediately after the first send while five frames are queued.
+        mic.start(destination: try destination(), stillAllowed: { true }, mayCapture: { [weak mic] in
+            mic?.hasSentAudio == false
+        })
+        try await wait { !mic.isOn }
+        try await wait { try await !stats().active }
+        #expect(mic.lastStopReason == .eligibilityLost)
+        let stopped = try await stats()
+        #expect(!mic.hasSentAudio)
+        #expect(stopped.burst1Frames <= 1)
+        #expect(stopped.connections == 1)
+    }
+
     @Test func twoTaskSizedBurstsAndFiveSecondPauseUseOneStartAndOneConnection() async throws {
         _ = try await stats(reset: true)
         let source = SyntheticForwardingCapture(.twoBursts)
@@ -1924,7 +1986,7 @@ struct LiveMicForwardingEntryTests {
         #expect(closed.burst2Frames == 0)
         #expect(source.starts == 1)
         #expect(source.stops == 1)
-        #expect(mic.stopNotice != nil)
+        #expect(mic.stopNotice?.contains("timed out") == true)
         try record(closed, testCase: "missing_frames_closes")
         let cause = mic.lastStopReason
         mic.dismissStopNotice()
@@ -1963,7 +2025,11 @@ struct LiveMicDiagnosticNoticeTests {
         #expect(LiveMicLifecycle.StopReason.explicitStop.notice == nil)
         #expect(LiveMicLifecycle.StopReason.unknown.notice?.contains("unknown") == true)
         #expect(LiveMicLifecycle.StopReason.audioInterruption.notice != LiveMicLifecycle.StopReason.audioRouteChanged.notice)
-        #expect(LiveMicLifecycle.StopReason.remoteSocketClosed(code: 1008).notice?.contains("Skydive") == false)
+        let timeout = LiveMicLifecycle.StopReason.remoteSocketClosed(code: 1008).notice
+        #expect(timeout?.contains("Skydive") == false)
+        #expect(timeout?.contains("timed out") == true)
+        #expect(LiveMicLifecycle.StopReason.remoteSocketClosed(code: 1011).notice?.contains("audio output") == true)
+        #expect(LiveMicLifecycle.StopReason.remoteSocketClosed(code: 1000).notice?.contains("timed out") == false)
     }
 
     @Test func syntheticEntryCannotTargetARemoteOrNonFixtureURL() {

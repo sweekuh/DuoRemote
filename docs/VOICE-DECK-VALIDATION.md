@@ -2,6 +2,14 @@
 
 The change is based on the saved paired-Live-Mic/diagnostics baseline, in an isolated worktree. The original working tree, installed receiver, audio settings, signing configuration and phone installation were preserved.
 
+## Continuous audio and receiver limits
+
+The iOS SDK documents 100–400 ms buffers for the audio tap. At 100 ms a callback can contain five 20 ms wire frames. Sending these together exceeded the receiver's four-frame burst allowance. The client now requests 100 ms buffers and spaces messages on a monotonic clock. It keeps the six-frame queue and 120 ms expiry, checks eligibility before each send and drops stale audio after a stall. No synthetic silence or automatic retries are used in production.
+
+- A copied receiver with a counting sink accepted 80 of 100 frames in 100 ms batches before the change. The six-test loopback run accepted 99 of 100 with pacing. A longer run accepted 2,986 of 3,000 over one minute on one connection.
+- These macOS tests run the Swift sender and loopback WebSocket against generated data. They also cover a silence interval, an actual absence of frames (timeout and no reconnect), mute and explicit unmute, and eligibility loss before and during capture.
+- 32 focused Swift tests, 25 simulated audio scenarios, 11 receiver tests, the iPhone SDK type-check and the arm64 Simulator build-for-testing passed. Physical capture, real network delivery, virtual audio playback and Skydive reception still need a phone test.
+
 ## Live Mic startup and route checks
 
 This branch includes the Live Mic fixes from TestFlight build 202612211609. The Voice deck keeps launcher preparation separate from capture. Use **Live Mic only** to test the microphone independently. Receiver settings still save the pairing without starting audio.

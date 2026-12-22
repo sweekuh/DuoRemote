@@ -87,6 +87,21 @@ nonisolated struct LiveMicFramer {
     }
 }
 
+/// Anchor to the audio clock so small scheduling delays don't compound. After a
+/// stall, restart the cadence instead of flushing queued audio into the Mac's short buffer.
+nonisolated struct LiveMicPacer {
+    private var next: ContinuousClock.Instant?
+
+    mutating func deadline(after send: ContinuousClock.Instant) -> ContinuousClock.Instant {
+        let interval = Duration.milliseconds(20)
+        let target = (next ?? send) + interval
+        // Compensate for timer jitter by at most half a frame. Never send back-to-back.
+        let deadline = target <= send ? send + interval : max(target, send + .milliseconds(10))
+        next = deadline
+        return deadline
+    }
+}
+
 nonisolated private struct TimedMicFrame: Sendable {
     let bytes: Data
     let capturedAt = DispatchTime.now().uptimeNanoseconds
@@ -323,6 +338,10 @@ nonisolated struct LiveMicLifecycle {
             case .receiverNotReady: detail = "The receiver did not report ready."
             case .receiverMessageUnexpected: detail = "The receiver sent an unexpected response."
             case .receiverHandshakeTimedOut: detail = "The receiver did not answer in time."
+            case .remoteSocketClosed(code: 1008): detail = "The receiver timed out waiting for audio or Mac output, or reached its session limit."
+            case .remoteSocketClosed(code: 1011): detail = "The Mac’s audio output was unavailable."
+            case .remoteSocketClosed(code: 1003): detail = "The receiver rejected the audio format."
+            case .remoteSocketClosed(code: 1013): detail = "The receiver is busy."
             case .remoteSocketClosed: detail = "The receiver connection closed."
             case .networkError: detail = "The microphone link reported a network error."
             case .unknown: detail = "The cause is unknown."
@@ -370,6 +389,7 @@ nonisolated struct LiveMicLifecycle {
     var state: State { lifecycle.state }
     var isOn: Bool { lifecycle.isOn }
     var hasSession: Bool { isOn || state == .muted }
+    private(set) var hasSentAudio = false
     private(set) var intentGeneration = 0
     var lastStopReason: StopReason? { lifecycle.lastStopReason }
     private var stopNoticeDismissed = false
@@ -531,9 +551,16 @@ nonisolated struct LiveMicLifecycle {
                 return
             }
             guard isCurrent(current), lifecycle.markLive(current) else { return }
+            var pacer = LiveMicPacer()
             for await frame in frames {
                 guard isCurrent(current) else { return }
-                if frame.isFresh { try await socket.send(.data(frame.bytes)) }
+                guard mayCapture() else { end(.off, reason: .eligibilityLost, current: current); return }
+                guard frame.isFresh else { continue }
+                let next = pacer.deadline(after: .now)
+                try await socket.send(.data(frame.bytes))
+                guard isCurrent(current) else { return }
+                if !hasSentAudio { hasSentAudio = true }
+                try await Task.sleep(until: next, tolerance: .zero, clock: .continuous)
             }
         } catch {
             if isCurrent(current) { end(.failed("Live microphone stopped. Tap to start again."),
@@ -597,7 +624,8 @@ nonisolated struct LiveMicLifecycle {
         }
         let capturedInput = try LiveMicAudioPolicy.startupInput(activated: activated, atNode: atNode)
         guard let converter = MicConverter(from: from) else { throw StopReason.invalidFormat }
-        node.installTap(onBus: 0, bufferSize: AVAudioFrameCount(max(1, min(4096, from.sampleRate / 50))),
+        // AVAudioNode supports 100–400 ms taps. One minimum-size tap spans five wire frames.
+        node.installTap(onBus: 0, bufferSize: AVAudioFrameCount((from.sampleRate / 10).rounded(.up)),
                         format: from) { @Sendable buffer, _ in converter.receive(buffer, feeding: sink) }
         self.engine = engine
         observers += [
@@ -658,6 +686,7 @@ nonisolated struct LiveMicLifecycle {
         guard lifecycle.end(next, reason: reason, attempt: current) else { return }
         stopNoticeDismissed = false
         settlingAttempt = nil
+        hasSentAudio = false
         run?.cancel(); run = nil
         watchdog?.cancel(); watchdog = nil
         closed?.cancel(); closed = nil
