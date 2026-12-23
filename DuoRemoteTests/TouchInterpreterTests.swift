@@ -262,6 +262,39 @@ struct TouchInterpreterTests {
         _ = t.update(touches: a, time: 0)
         let b = a.mapValues { CGPoint(x: $0.x + 15, y: $0.y + 5) }
         #expect(t.update(touches: b, time: 0.05) == [.pan(CGVector(dx: 15, dy: 5))])
+        guard case .panEnded? = t.update(touches: [:], time: 0.1).first else { Issue.record("a pan became a tap"); return }
+    }
+
+    @Test mutating func threeFingerSwipeIsOneStep() {
+        t.swipes = true
+        let a: [Int: CGPoint] = [0: CGPoint(x: 100, y: 50), 1: CGPoint(x: 130, y: 50), 2: CGPoint(x: 160, y: 50)]
+        _ = t.update(touches: a, time: 0)
+        #expect(t.update(touches: a.mapValues { CGPoint(x: $0.x - 20, y: $0.y) }, time: 0.03).isEmpty)
+        #expect(t.update(touches: a.mapValues { CGPoint(x: $0.x - 40, y: $0.y + 5) }, time: 0.06) == [.swipe(.left)])
+        #expect(t.update(touches: a.mapValues { CGPoint(x: $0.x - 90, y: $0.y) }, time: 0.09).isEmpty)
+        #expect(t.update(touches: [:], time: 0.1).isEmpty)
+        _ = t.update(touches: a, time: 1)
+        #expect(t.update(touches: a.mapValues { CGPoint(x: $0.x, y: $0.y - 40) }, time: 1.05) == [.swipe(.up)])
+    }
+
+    @Test mutating func threeFingerTapShowsTheControls() {
+        // Fingers land and lift one after another.
+        _ = t.update(touches: [0: CGPoint(x: 0, y: 0)], time: 0)
+        _ = t.update(touches: [0: CGPoint(x: 0, y: 0), 1: CGPoint(x: 30, y: 0)], time: 0.02)
+        _ = t.update(touches: [0: CGPoint(x: 0, y: 0), 1: CGPoint(x: 30, y: 0), 2: CGPoint(x: 60, y: 0)], time: 0.04)
+        #expect(t.update(touches: [0: CGPoint(x: 0, y: 0), 1: CGPoint(x: 30, y: 0)], time: 0.15) == [.showControls])
+        #expect(t.update(touches: [0: CGPoint(x: 0, y: 0)], time: 0.16).isEmpty)
+        #expect(t.update(touches: [:], time: 0.17).isEmpty)
+    }
+
+    @Test mutating func restingThreeFingersIsNotATap() {
+        let a: [Int: CGPoint] = [0: CGPoint(x: 0, y: 0), 1: CGPoint(x: 30, y: 0), 2: CGPoint(x: 60, y: 0)]
+        _ = t.update(touches: a, time: 0)
+        guard case .panEnded? = t.update(touches: [:], time: 0.8).first else { Issue.record("a rest became a tap"); return }
+    }
+
+    @Test func showingTheControlsNeverReachesTheMac() {
+        #expect(!TouchIntent.showControls.reachesMac)
     }
 
     @Test func gainRampsWithSpeed() {
@@ -1436,6 +1469,80 @@ struct LiveMicAudioPolicyTests {
             #expect(LiveMicAudioPolicy.routeStopReason(captured: selected, before: [], after: current,
                                                       event: .categoryChange, settlingBeforeStart: true) != nil)
         }
+    }
+
+    @Test func runningBuiltInMicSurvivesARouteUpdateWithoutHistory() throws {
+        let selected = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        let other = try #require(LiveMicInputIdentity(ports: [external]))
+        func reason(_ captured: LiveMicInputIdentity, before: [LiveMicInputIdentity.Port]?, after: LiveMicInputIdentity?,
+                    _ event: AVAudioSession.RouteChangeReason?, running: Bool = true) -> LiveMicLifecycle.StopReason? {
+            LiveMicAudioPolicy.routeStopReason(captured: captured, before: before, after: after,
+                                               event: event, engineRunning: running)
+        }
+        for event in [AVAudioSession.RouteChangeReason.categoryChange, .routeConfigurationChange] {
+            for ports in [nil, []] as [[LiveMicInputIdentity.Port]?] {
+                #expect(reason(selected, before: ports, after: selected, event) == nil)
+                #expect(reason(selected, before: ports, after: selected, event, running: false) != nil)
+                #expect(reason(selected, before: ports, after: other, event) == .audioRouteChanged)
+                #expect(reason(selected, before: ports, after: nil, event) == .audioRouteUnverified(.current))
+                #expect(reason(other, before: ports, after: other, event) != nil)
+            }
+            #expect(reason(selected, before: [external], after: selected, event) == .audioRouteChanged)
+            #expect(reason(selected, before: [builtIn, builtIn], after: selected, event) != nil)
+        }
+        for event in [nil, .newDeviceAvailable, .oldDeviceUnavailable, .unknown, .override] as [AVAudioSession.RouteChangeReason?] {
+            #expect(reason(selected, before: [], after: selected, event) != nil)
+        }
+    }
+
+    @Test func everyBatchIsCheckedAfterItWasCaptured() throws {
+        let mic = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        let other = try #require(LiveMicInputIdentity(ports: [external]))
+        let ms: UInt64 = 1_000_000
+        var g = LiveMicInputGuard(captured: mic)
+        var reads = 0
+        // Five frames from one tap buffer share one check; the next buffer gets its own.
+        for i in 0..<5 as Range<UInt64> {
+            #expect(g.verdict(capturedAt: 1000 * ms, now: (1001 + i * 20) * ms) { reads += 1; return mic } == .send)
+        }
+        #expect(reads == 1)
+        #expect(g.verdict(capturedAt: 1100 * ms, now: 1101 * ms) { reads += 1; return mic } == .send)
+        #expect(reads == 2)
+        // A switch nobody reported, with the engine still running, stops before its audio is sent.
+        #expect(g.verdict(capturedAt: 1200 * ms, now: 1201 * ms) { other } == .stop(.audioRouteChanged))
+    }
+
+    @Test func audioAroundAnUnexplainedRouteReportIsDropped() throws {
+        let mic = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        let ms: UInt64 = 1_000_000
+        var g = LiveMicInputGuard(captured: mic)
+        #expect(g.verdict(capturedAt: 1000 * ms, now: 1001 * ms) { mic } == .send)
+        g.routeUnexplained(at: 1010 * ms)
+        // Already checked and queued, but captured before the report.
+        #expect(g.verdict(capturedAt: 1000 * ms, now: 1020 * ms) { mic } == .drop)
+        #expect(g.verdict(capturedAt: 1100 * ms, now: 1101 * ms) { mic } == .drop)
+        #expect(g.verdict(capturedAt: 1200 * ms, now: 1201 * ms) { mic } == .send)
+    }
+
+    @Test func aMissingInputSendsNothingAndSoonStops() throws {
+        let mic = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        let ms: UInt64 = 1_000_000
+        var g = LiveMicInputGuard(captured: mic)
+        #expect(g.verdict(capturedAt: 1000 * ms, now: 1001 * ms) { nil } == .drop)
+        #expect(g.verdict(capturedAt: 1100 * ms, now: 1101 * ms) { nil } == .drop)
+        var recovered = g
+        #expect(recovered.verdict(capturedAt: 1200 * ms, now: 1201 * ms) { mic } == .drop)
+        #expect(recovered.verdict(capturedAt: 1400 * ms, now: 1401 * ms) { mic } == .send)
+        #expect(g.verdict(capturedAt: 1510 * ms, now: 1511 * ms) { nil } == .stop(.audioRouteUnverified(.running)))
+    }
+
+    @Test func dictationEndsOnlyWhenTheMicrophoneIsLostAndSaysWhy() {
+        typealias Kind = AVAudioSession.InterruptionType
+        #expect(DictationAudioPolicy.interruptionNotice(type: Kind.began.rawValue) != nil)
+        #expect(DictationAudioPolicy.interruptionNotice(type: Kind.ended.rawValue) == nil)
+        #expect(DictationAudioPolicy.interruptionNotice(type: nil) != nil)
+        #expect(DictationAudioPolicy.configurationNotice(engineRunning: true) == nil)
+        #expect(DictationAudioPolicy.configurationNotice(engineRunning: false) != nil)
     }
 
     @Test func openingErrorsIdentifyTheFailedStepWithoutServerText() {

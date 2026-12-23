@@ -14,8 +14,11 @@ struct Viewport: Equatable {
     private(set) var displayScale: CGFloat = 3
     private(set) var scale: CGFloat = 1
     private(set) var offset: CGPoint = .zero
-    /// True while the user hasn't zoomed away from fit; fit is re-applied on every resize.
+    /// True while the user hasn't zoomed away from the resting scale; it's re-applied on every resize.
     private(set) var isFit = true
+    /// Full screen: rest with the content covering the visible rect, cropping its longer axis,
+    /// instead of leaving empty strips.
+    private(set) var fills = false
 
     var hasContent: Bool { contentSize.width > 0 && contentSize.height > 0 && bounds.width > 0 && bounds.height > 0 }
 
@@ -32,10 +35,25 @@ struct Viewport: Equatable {
         return min(v.width / contentSize.width, v.height / contentSize.height)
     }
 
+    /// Covering the space may crop at most this much. Past it (a Mac on an upright phone) too
+    /// little of the screen would be left, so the whole screen is shown instead.
+    static let maxFillZoom: CGFloat = 1.4
+
+    /// The scale the content rests at until the user zooms: the whole screen, or covering the space.
+    var restScale: CGFloat {
+        guard fills, hasContent else { return fitScale }
+        let v = visibleRect
+        let cover = max(v.width / contentSize.width, v.height / contentSize.height)
+        return cover <= fitScale * Self.maxFillZoom ? cover : fitScale
+    }
+
+    /// Nothing is cropped, so there's nowhere to pan.
+    var showsWholeContent: Bool { scale < fitScale + 0.0001 }
+
     /// One remote pixel per device pixel.
     var actualPixelsScale: CGFloat { 1 / displayScale }
     var minScale: CGFloat { fitScale }
-    var maxScale: CGFloat { max(fitScale, 4 * actualPixelsScale) }
+    var maxScale: CGFloat { max(restScale, 4 * actualPixelsScale) }
 
     /// The content rect in view points.
     var contentFrame: CGRect {
@@ -65,19 +83,20 @@ struct Viewport: Equatable {
         if wasEmpty || isFit { applyFit() } else { setScale(scale, keeping: visibleCenterContent) }
     }
 
-    /// Window size, chrome insets or screen scale changed. Keeps the content point at the
-    /// visible centre where it was (or stays at fit).
-    mutating func setBounds(_ size: CGSize, insets: UIEdgeInsets, displayScale: CGFloat) {
-        guard size != bounds || insets != self.insets || displayScale != self.displayScale else { return }
+    /// Window size, chrome insets, screen scale or filling changed. Keeps the content point at the
+    /// visible centre where it was (or stays at the resting scale).
+    mutating func setBounds(_ size: CGSize, insets: UIEdgeInsets, displayScale: CGFloat, fills: Bool = false) {
+        guard size != bounds || insets != self.insets || displayScale != self.displayScale || fills != self.fills else { return }
         let anchor = hasContent ? visibleCenterContent : nil
         bounds = size
         self.insets = insets
         self.displayScale = displayScale
+        self.fills = fills
         guard hasContent else { return }
-        if isFit { applyFit() } else if let anchor {
+        if isFit { applyFit(around: anchor) } else if let anchor {
             setScale(scale, keeping: anchor)
             // A rotation or fold can leave a zoom at (or clamped to) the whole screen.
-            isFit = abs(scale - fitScale) < 0.0001
+            isFit = abs(scale - restScale) < 0.0001
         }
     }
 
@@ -98,11 +117,24 @@ struct Viewport: Equatable {
                          y: anchor.y - (anchor.y - offset.y) * ratio)
         scale = newScale
         clampOffset()
-        isFit = abs(scale - fitScale) < 0.0001
+        isFit = abs(scale - restScale) < 0.0001
     }
 
     mutating func zoomToFit() {
-        applyFit()
+        applyFit(around: visibleCenterContent)
+    }
+
+    /// A mouse can't push past the edge of the screen to scroll. While filling, the cropped axis
+    /// slides with it instead: at either edge of the space, that edge of the content shows.
+    mutating func track(_ viewPoint: CGPoint) {
+        guard hasContent, fills, isFit, !showsWholeContent else { return }
+        let v = visibleRect
+        func slide(_ p: CGFloat, _ start: CGFloat, _ length: CGFloat, _ extent: CGFloat) -> CGFloat {
+            start - min(max((p - start) / length, 0), 1) * max(extent - length, 0)
+        }
+        offset = CGPoint(x: slide(viewPoint.x, v.minX, v.width, contentSize.width * scale),
+                         y: slide(viewPoint.y, v.minY, v.height, contentSize.height * scale))
+        clampOffset()
     }
 
     /// Where a Mac's controls are big enough to aim at with a thumb (points per Mac pixel). A
@@ -118,21 +150,21 @@ struct Viewport: Equatable {
         let v = visibleRect
         let s = min(v.width / rect.width, v.height / rect.height) * 0.92
         setScale(min(s, max(actualPixelsScale, fitScale)), keeping: CGPoint(x: rect.midX, y: rect.midY))
-        isFit = abs(scale - fitScale) < 0.0001
+        isFit = abs(scale - restScale) < 0.0001
     }
 
     /// Zooms to `s`, centred on `contentPoint`.
     mutating func zoom(toScale s: CGFloat, around contentPoint: CGPoint) {
         guard hasContent else { return }
         setScale(s, keeping: contentPoint)
-        isFit = abs(scale - fitScale) < 0.0001
+        isFit = abs(scale - restScale) < 0.0001
     }
 
     /// 1 remote pixel → 1 device pixel, centred on `contentPoint`.
     mutating func zoomToActualPixels(around contentPoint: CGPoint) {
         guard hasContent else { return }
         setScale(min(max(actualPixelsScale, minScale), maxScale), keeping: contentPoint)
-        isFit = abs(scale - fitScale) < 0.0001
+        isFit = abs(scale - restScale) < 0.0001
     }
 
     /// Scrolls just enough to keep `contentPoint` (the pointer) inside the visible rect less `margin`.
@@ -154,11 +186,11 @@ struct Viewport: Equatable {
         return toContent(CGPoint(x: v.midX, y: v.midY))
     }
 
-    private mutating func applyFit() {
+    private mutating func applyFit(around contentPoint: CGPoint? = nil) {
         guard hasContent else { return }
-        scale = fitScale
+        // At fit, clamping centres it; filling, the cropped axis stays round the point.
+        setScale(restScale, keeping: contentPoint ?? CGPoint(x: contentSize.width / 2, y: contentSize.height / 2))
         isFit = true
-        clampOffset()   // content ≤ visible on both axes → centred
     }
 
     /// Sets the scale so `contentPoint` lands at the visible centre, then clamps.

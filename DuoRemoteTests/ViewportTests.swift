@@ -81,4 +81,69 @@ struct ViewportTests {
         let after = v.toContent(CGPoint(x: 300, y: 200))
         #expect(abs(centre.x - after.x) < 1 && abs(centre.y - after.y) < 1)
     }
+
+    // MARK: Full screen
+
+    /// The Duo's inner display, open and wide.
+    let inner = CGSize(width: 930, height: 669)
+
+    func filling(_ bounds: CGSize) -> Viewport {
+        var v = make(bounds: bounds)
+        v.setBounds(bounds, insets: .zero, displayScale: 3, fills: true)
+        return v
+    }
+
+    @Test func fillingLeavesNoStrips() {
+        let v = filling(inner)
+        #expect(v.isFit && !v.showsWholeContent)
+        #expect(abs(v.contentFrame.minY) < 1e-6 && abs(v.contentFrame.maxY - 669) < 1e-6)
+        #expect(v.contentFrame.minX < 0 && v.contentFrame.maxX > 930)
+        #expect(abs(v.contentFrame.midX - 465) < 1e-6)
+    }
+
+    @Test func fillingNeverCropsAwayMostOfTheMac() {
+        let v = filling(CGSize(width: 402, height: 874))
+        #expect(v.showsWholeContent && v.isFit)
+    }
+
+    @Test func aMouseReachesBothCroppedEdges() {
+        var v = filling(inner)
+        v.track(CGPoint(x: 0, y: 300))
+        #expect(abs(v.toContent(CGPoint(x: 0, y: 300)).x) < 1e-6)
+        v.track(CGPoint(x: 930, y: 300))
+        #expect(abs(v.toContent(CGPoint(x: 930, y: 300)).x - 2880) < 1e-6)
+        #expect(abs(v.contentFrame.minY) < 1e-6)
+    }
+
+    @Test func trackingLeavesTheWholeScreenAndAZoomAlone() {
+        var fit = make(bounds: inner)
+        let before = fit
+        fit.track(CGPoint(x: 900, y: 600))
+        #expect(fit == before)
+        var zoomed = filling(inner)
+        zoomed.zoom(by: 2, anchor: CGPoint(x: 465, y: 334))
+        let near = zoomed
+        zoomed.track(CGPoint(x: 900, y: 600))
+        #expect(zoomed == near)
+    }
+
+    @Test func pinchingOutShowsTheWholeMacAndZoomToFitFillsAgain() {
+        var v = filling(inner)
+        v.zoom(by: 0.1, anchor: CGPoint(x: 465, y: 334))
+        #expect(v.showsWholeContent && !v.isFit)
+        v.zoomToFit()
+        #expect(v.isFit && !v.showsWholeContent)
+    }
+
+    @Test func leavingFullScreenShowsTheWholeMac() {
+        var v = filling(inner)
+        v.setBounds(inner, insets: .zero, displayScale: 3)
+        #expect(v.isFit && v.showsWholeContent)
+    }
+
+    @Test func aSmallMacScreenStillFills() {
+        var v = make(content: CGSize(width: 640, height: 400), bounds: inner)
+        v.setBounds(inner, insets: .zero, displayScale: 3, fills: true)
+        #expect(abs(v.contentFrame.height - 669) < 1e-6)
+    }
 }

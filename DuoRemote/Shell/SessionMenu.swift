@@ -32,6 +32,9 @@ struct SessionMenu: View {
             }
             .pickerStyle(.menu)
             Section {
+                if HardwareKeyboard.shared.isConnected {
+                    Toggle("Full screen", systemImage: "arrow.up.left.and.arrow.down.right", isOn: $session.prefersFullScreen)
+                }
                 Button("Actual pixels", systemImage: "1.magnifyingglass") { session.zoomToActualPixels() }
             }
             Section {

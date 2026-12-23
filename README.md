@@ -25,7 +25,7 @@ You can also **Try the demo** without a Mac. The practice desktop and sample per
 - **Answer a pop-up.** Distant Tap reads supported English button labels on your device. Check the preview before tapping. A dialog button takes control and clicks on the Mac, even from Observing. Some system prompts require someone at the Mac.
 - **Reach small targets.** Use the magnifier to aim, tap with two fingers to right-click and drag with two fingers to scroll.
 - **Work with text.** Use the keyboard, Mac shortcuts or on-device Dictate. Copy from the screen with Live Text. Check the active field before typing or pasting.
-- **Use the space you have.** Connect a trackpad or keyboard on iPad. Half-fold an iPhone Duo to put a trackpad and keys below the desktop.
+- **Use the space you have.** Connect a trackpad or a keyboard. With a keyboard, the Mac fills the screen and the keys go away; once you take control the buttons do too. Tap with three fingers to bring them back. Half-fold an iPhone Duo to use it like a laptop: the Mac above, a full Mac keyboard and a trackpad below, with keys you can hold (⌘Tab, ⌘-click) and three-finger swipes between desktops.
 - **Try the experimental [Voice deck](docs/VOICE-DECK.md).** [Live Mic](docs/LIVE-MIC-CLIENT.md) sends audio to a paired Mac over Tailscale. It requires a separate receiver and virtual audio input. Dictate works independently.
 
 Requires iOS or iPadOS 27.1 or later. The screenshots above use demo data. See the [draft App Store listing](docs/APP-STORE.md).

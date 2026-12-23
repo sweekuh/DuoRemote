@@ -147,27 +147,6 @@ struct KeyBarMouseKeys: View {
     }
 }
 
-struct KeyBarKeyboardToggle: View {
-    @Binding var shown: Bool
-    @State private var haptic = 0
-
-    var body: some View {
-        Button {
-            haptic += 1
-            shown.toggle()
-        } label: {
-            KeyCap(label: Image(systemName: shown ? "keyboard.chevron.compact.down" : "keyboard")
-                        .font(.title2)
-                        .frame(minWidth: 52, minHeight: 44),
-                   state: shown ? .latched : .off, accent: .nav)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .sensoryFeedback(.impact(weight: .light), trigger: haptic)
-        .accessibilityLabel(shown ? "Hide keyboard" : "Show keyboard")
-    }
-}
-
 /// Dictate: speak, and each phrase is typed on the Mac. Tap again, or Stop in its bar, to stop.
 struct KeyBarDictationToggle: View {
     let session: VNCSession

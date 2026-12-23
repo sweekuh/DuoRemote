@@ -5,8 +5,9 @@ import UIKit
 enum DeckMode: String, CaseIterable { case trackpad, keyboard, voice }
 
 /// Laptop pose (Duo half-open, fold horizontal): the Mac screen on the top half, this deck on
-/// the bottom. Trackpad mode: modifiers | trackpad + click buttons | Esc/Tab/arrows.
-/// Keyboard mode: a key row, with the system keyboard filling the rest of the deck.
+/// the bottom. Laptop mode: a Mac keyboard over a trackpad, used together. With a hardware keyboard,
+/// or with the keys put away, the trackpad takes the whole deck with a few keys beside it.
+/// Keyboard mode: a key row, with the system keyboard (other languages, emoji) filling the deck.
 struct LaptopDeck: View {
     let session: VNCSession
     let coordinator: SessionCoordinator
@@ -15,14 +16,18 @@ struct LaptopDeck: View {
     @Binding var composeShown: Bool
     var bottomInset: CGFloat = 0
     @State private var touches = TrackpadTouches()
-    @State private var confirmDisconnect = false
+    @State private var confirmDictation = false
+    @AppStorage(LaptopDeck.keysHiddenKey) private var keysHidden = false
+    static let keysHiddenKey = "laptopKeysHidden"
+
+    private var showsKeys: Bool { !keysHidden && !HardwareKeyboard.shared.isConnected }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: showsKeys && mode == .trackpad ? 6 : 12) {
             deckContent
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .padding(.horizontal, showsKeys && mode == .trackpad ? 8 : 16)
+        .padding(.top, showsKeys && mode == .trackpad ? 2 : 12)
         .padding(.bottom, max(bottomInset, 12))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { DeckBackground() }
@@ -39,7 +44,10 @@ struct LaptopDeck: View {
     @ViewBuilder private var deckContent: some View {
             header
             if mode != .keyboard, session.dictation.state != .off { DictationBar(session: session) }
-            if mode == .trackpad {
+            if mode == .trackpad, showsKeys {
+                laptopDeck
+                    .transition(.opacity)
+            } else if mode == .trackpad {
                 trackpadDeck
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
             } else if mode == .voice {
@@ -54,7 +62,8 @@ struct LaptopDeck: View {
 
     private var header: some View {
         VStack(spacing: 8) {
-            DeckHeader(session: session, coordinator: coordinator, mode: $mode, onSelect: { m in
+            DeckHeader(session: session, coordinator: coordinator, mode: $mode, laptop: true,
+                       keysHidden: mode == .trackpad && !HardwareKeyboard.shared.isConnected ? $keysHidden : nil, onSelect: { m in
                 keyboardShown = m == .keyboard
             })
             if mode != .voice {
@@ -63,7 +72,42 @@ struct LaptopDeck: View {
         }
     }
 
-    // MARK: Trackpad mode (layout D)
+    // MARK: Laptop mode
+
+    private var laptopDeck: some View {
+        GeometryReader { proxy in
+            VStack(spacing: 8) {
+                LaptopKeyboard(session: session)
+                    .frame(height: LaptopKeyLayout.keyboardHeight(deck: proxy.size))
+                // The palm rests hold what a Mac's keyboard doesn't have.
+                HStack(spacing: 8) {
+                    VStack(spacing: 6) {
+                        PalmButton(title: "Paste", icon: "doc.on.clipboard", action: session.pasteClipboard)
+                            .pasteBeamSource()
+                        PalmButton(title: "Text box", icon: "text.bubble") { composeShown.toggle() }
+                    }
+                    .frame(width: 84)
+                    TrackpadPad(session: session, touches: touches, belowKeys: true)
+                    VStack(spacing: 6) {
+                        PalmButton(title: session.dictation.isOn ? "Stop" : "Dictate", icon: "mic", on: session.dictation.isOn) {
+                            if session.liveMic.hasSession || session.voiceStartPending || session.voicePermissionPending {
+                                confirmDictation = true
+                            } else {
+                                session.toggleDictation()
+                            }
+                        }
+                        PalmButton(title: "Right click", icon: "contextualmenu.and.cursorarrow") { session.click(.right) }
+                    }
+                    .frame(width: 84)
+                }
+            }
+        }
+        .confirmationDialog("Stop Live Mic and use Dictate?", isPresented: $confirmDictation, titleVisibility: .visible) {
+            Button("Stop Live Mic and use Dictate") { session.stopLiveMic(); session.toggleDictation() }
+        } message: { Text("Dictate types text on the Mac. It does not talk to Skydive Voice.") }
+    }
+
+    // MARK: Trackpad alone
 
     private var trackpadDeck: some View {
         // Slim modifier column, a full-height trackpad with click zones along its bottom edge,
@@ -158,6 +202,9 @@ struct DeckHeader: View {
     let coordinator: SessionCoordinator
     @Binding var mode: DeckMode
     var split: FoldSplit? = nil
+    /// The laptop deck names its modes differently: its first one has keys too.
+    var laptop = false
+    var keysHidden: Binding<Bool>? = nil
     var collapse: (() -> Void)? = nil
     var onSelect: (DeckMode) -> Void = { _ in }
 
@@ -169,7 +216,7 @@ struct DeckHeader: View {
                 } right: { accessories.frame(maxWidth: .infinity, alignment: .trailing) }
             } else {
                 HStack(spacing: 8) {
-                    DeckModePicker(mode: $mode, onSelect: onSelect).layoutPriority(1)
+                    DeckModePicker(mode: $mode, laptop: laptop, onSelect: onSelect).layoutPriority(1)
                     Spacer(minLength: 0)
                     accessories
                 }
@@ -181,6 +228,13 @@ struct DeckHeader: View {
 
     private var accessories: some View {
         HStack(spacing: 4) {
+            if let keysHidden {
+                Button(keysHidden.wrappedValue ? "Show keys" : "Bigger trackpad",
+                       systemImage: keysHidden.wrappedValue ? "keyboard" : "rectangle.expand.vertical") {
+                    withAnimation(.snappy) { keysHidden.wrappedValue.toggle() }
+                }
+                .labelStyle(.iconOnly).frame(width: 44, height: 44)
+            }
             if let collapse {
                 Button("Hide controls", systemImage: "chevron.down", action: collapse)
                     .labelStyle(.iconOnly).frame(width: 44, height: 44)
@@ -210,16 +264,18 @@ private struct DeckBackground: View {
 private struct TrackpadPad: View {
     let session: VNCSession
     let touches: TrackpadTouches
+    /// Short, below the keys: no click zones, so all of it moves the pointer.
+    var belowKeys = false
     private let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
 
     var body: some View {
         let live = session.canSendInput
-        TrackpadSurface(session: session, touches: touches)
+        TrackpadSurface(session: session, touches: touches, belowKeys: belowKeys)
             .background {
                 shape.fill(Color(red: 0.095, green: 0.1, blue: 0.12))
             }
             .overlay(alignment: .top) {
-                Text(live ? "tap to click · two fingers to scroll" : "Observing · touches stay on this \(AppInfo.device)")
+                Text(live && belowKeys ? "" : live ? "tap to click · two fingers to scroll" : "Observing · touches stay on this \(AppInfo.device)")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.6))
                     .padding(.top, 10)
@@ -229,14 +285,16 @@ private struct TrackpadPad: View {
             .overlay(alignment: .bottom) {
                 // Click zones, like an old MacBook's button: hold one with a thumb while
                 // dragging on the pad with the other finger.
-                HStack(spacing: 0) {
-                    DeckClickZone(session: session, button: .left, title: "click")
-                    Rectangle().fill(.white.opacity(0.10)).frame(width: 1).padding(.vertical, 8)
-                    DeckClickZone(session: session, button: .right, title: "right click")
+                if !belowKeys {
+                    HStack(spacing: 0) {
+                        DeckClickZone(session: session, button: .left, title: "click")
+                        Rectangle().fill(.white.opacity(0.10)).frame(width: 1).padding(.vertical, 8)
+                        DeckClickZone(session: session, button: .right, title: "right click")
+                    }
+                    .frame(height: 44)
+                    .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.10)).frame(height: 1).padding(.horizontal, 12) }
+                    .opacity(live ? 1 : 0.4)
                 }
-                .frame(height: 44)
-                .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.10)).frame(height: 1).padding(.horizontal, 12) }
-                .opacity(live ? 1 : 0.4)
             }
             .overlay { NeonRim(touches: touches.points, cornerRadius: 20) }
             .clipShape(shape)
@@ -246,6 +304,7 @@ private struct TrackpadPad: View {
 /// Segmented glass switch with a sliding highlight.
 struct DeckModePicker: View {
     @Binding var mode: DeckMode
+    var laptop = false
     var onSelect: (DeckMode) -> Void = { _ in }
     @Namespace private var ns
 
@@ -254,10 +313,10 @@ struct DeckModePicker: View {
             segments(compact: false)
             Menu {
                 ForEach(DeckMode.allCases, id: \.self) { choice in
-                    Button(choice.rawValue.capitalized) { mode = choice; onSelect(choice) }
+                    Button(title(choice)) { mode = choice; onSelect(choice) }
                 }
             } label: {
-                Label(mode.rawValue.capitalized, systemImage: "chevron.up.chevron.down")
+                Label(title(mode), systemImage: "chevron.up.chevron.down")
                     .frame(minWidth: 44, minHeight: 44)
             }
         }
@@ -266,11 +325,20 @@ struct DeckModePicker: View {
         .sensoryFeedback(.selection, trigger: mode)
     }
 
+    private func title(_ m: DeckMode) -> String {
+        guard laptop else { return m.rawValue.capitalized }
+        switch m {
+        case .trackpad: return "Laptop"
+        case .keyboard: return "\(AppInfo.device) keyboard"
+        case .voice: return "Voice"
+        }
+    }
+
     private func segments(compact: Bool) -> some View {
         HStack(spacing: 2) {
-            segment(.trackpad, "Trackpad", "rectangle.and.hand.point.up.left", compact)
-            segment(.keyboard, "Keyboard", "keyboard", compact)
-            segment(.voice, "Voice", "waveform", compact)
+            segment(.trackpad, title(.trackpad), "rectangle.and.hand.point.up.left", compact)
+            segment(.keyboard, title(.keyboard), "keyboard", compact)
+            segment(.voice, title(.voice), "waveform", compact)
         }
     }
 
@@ -296,6 +364,28 @@ struct DeckModePicker: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(mode == m ? .isSelected : [])
         .accessibilityIdentifier("deckMode.\(m.rawValue)")
+    }
+}
+
+private struct PalmButton: View {
+    let title: String
+    let icon: String
+    var on = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.body)
+                Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(on ? .black : .white)
+            .frame(maxWidth: .infinity, minHeight: 44, maxHeight: .infinity)
+            .background(on ? Color(white: 0.88) : Color(white: 0.155), in: .rect(cornerRadius: 12, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -445,47 +535,5 @@ private struct ArrowCluster: View {
             }
         }
         .frame(height: 86)
-    }
-}
-
-private struct DeckIconButton: View {
-    let systemImage: String
-    let label: String
-    var tint: Color = .white
-    /// A toggle that's on: blue glass, white symbol.
-    var on = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.body.weight(.medium))
-                .foregroundStyle(tint)
-                .frame(width: 44, height: 44)
-        }
-        .buttonStyle(.plain)
-        .glassEffect(on ? .regular.tint(.blue).interactive() : .regular.interactive(), in: .circle)
-        .accessibilityLabel(label)
-    }
-}
-
-/// ☀ by day, ☾ at night, next to the mode switch. Tap it to turn all effects on or off.
-private struct SkyGlyph: View {
-    @AppStorage("effectsEnabled") private var effectsEnabled = true
-
-    var body: some View {
-        let t = SkyTheme.shared
-        Button {
-            effectsEnabled.toggle()
-        } label: {
-            Image(systemName: t.isNight ? "moon.fill" : "sun.max.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(effectsEnabled ? t.rim[0] : Color.white.opacity(0.35))
-                .frame(width: 44, height: 44)
-                .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .sensoryFeedback(.selection, trigger: effectsEnabled)
-        .accessibilityLabel(effectsEnabled ? "Turn effects off" : "Turn effects on")
     }
 }

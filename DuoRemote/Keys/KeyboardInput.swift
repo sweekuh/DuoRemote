@@ -1,6 +1,40 @@
+import GameController
 @preconcurrency import RoyalVNCKit
 import SwiftUI
 import UIKit
+
+/// Whether a hardware keyboard is connected. Only its presence is read here: keys still arrive
+/// through `KeyCaptureView`, and none are read or kept by this.
+@Observable
+final class HardwareKeyboard {
+    static let shared = HardwareKeyboard()
+
+    private(set) var isConnected = HardwareKeyboard.present
+
+    private init() {
+        for name in [Notification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect] {
+            // Read again rather than trusting the event: another keyboard may still be connected.
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { HardwareKeyboard.shared.refresh() }
+            }
+        }
+    }
+
+    private func refresh() { isConnected = Self.present }
+
+    private static var present: Bool {
+        #if DEBUG
+        // The simulator doesn't always report a keyboard: lets full screen be seen there.
+        if ProcessInfo.processInfo.arguments.contains("-hardwareKeyboard") { return true }
+        #endif
+        return GCKeyboard.coalesced != nil
+    }
+
+    #if DEBUG
+    /// The simulator reports the Mac's own keyboard, which would hide the deck's keys.
+    func setConnectedForTesting(_ connected: Bool) { isConnected = connected }
+    #endif
+}
 
 /// Zero-size first responder: hardware key presses always, the software keyboard when shown.
 struct KeyboardInput: UIViewRepresentable {
@@ -83,6 +117,9 @@ final class KeyCaptureView: UIView, UIKeyInput, UITextInputTraits {
     // MARK: First responder
 
     override var canBecomeFirstResponder: Bool { true }
+
+    /// iOS's three-finger editing gestures would take the taps that bring back the controls.
+    override var editingInteractionConfiguration: UIEditingInteractionConfiguration { .none }
 
     override var inputView: UIView? { softwareKeyboardShown ? nil : emptyInputView }
 
