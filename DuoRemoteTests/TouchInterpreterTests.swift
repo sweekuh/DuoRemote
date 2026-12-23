@@ -1495,6 +1495,47 @@ struct LiveMicAudioPolicyTests {
         }
     }
 
+    @Test func everyBatchIsCheckedAfterItWasCaptured() throws {
+        let mic = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        let other = try #require(LiveMicInputIdentity(ports: [external]))
+        let ms: UInt64 = 1_000_000
+        var g = LiveMicInputGuard(captured: mic)
+        var reads = 0
+        // Five frames from one tap buffer share one check; the next buffer gets its own.
+        for i in 0..<5 as Range<UInt64> {
+            #expect(g.verdict(capturedAt: 1000 * ms, now: (1001 + i * 20) * ms) { reads += 1; return mic } == .send)
+        }
+        #expect(reads == 1)
+        #expect(g.verdict(capturedAt: 1100 * ms, now: 1101 * ms) { reads += 1; return mic } == .send)
+        #expect(reads == 2)
+        // A switch nobody reported, with the engine still running, stops before its audio is sent.
+        #expect(g.verdict(capturedAt: 1200 * ms, now: 1201 * ms) { other } == .stop(.audioRouteChanged))
+    }
+
+    @Test func audioAroundAnUnexplainedRouteReportIsDropped() throws {
+        let mic = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        let ms: UInt64 = 1_000_000
+        var g = LiveMicInputGuard(captured: mic)
+        #expect(g.verdict(capturedAt: 1000 * ms, now: 1001 * ms) { mic } == .send)
+        g.routeUnexplained(at: 1010 * ms)
+        // Already checked and queued, but captured before the report.
+        #expect(g.verdict(capturedAt: 1000 * ms, now: 1020 * ms) { mic } == .drop)
+        #expect(g.verdict(capturedAt: 1100 * ms, now: 1101 * ms) { mic } == .drop)
+        #expect(g.verdict(capturedAt: 1200 * ms, now: 1201 * ms) { mic } == .send)
+    }
+
+    @Test func aMissingInputSendsNothingAndSoonStops() throws {
+        let mic = try #require(LiveMicInputIdentity(ports: [builtIn]))
+        let ms: UInt64 = 1_000_000
+        var g = LiveMicInputGuard(captured: mic)
+        #expect(g.verdict(capturedAt: 1000 * ms, now: 1001 * ms) { nil } == .drop)
+        #expect(g.verdict(capturedAt: 1100 * ms, now: 1101 * ms) { nil } == .drop)
+        var recovered = g
+        #expect(recovered.verdict(capturedAt: 1200 * ms, now: 1201 * ms) { mic } == .drop)
+        #expect(recovered.verdict(capturedAt: 1400 * ms, now: 1401 * ms) { mic } == .send)
+        #expect(g.verdict(capturedAt: 1510 * ms, now: 1511 * ms) { nil } == .stop(.audioRouteUnverified(.running)))
+    }
+
     @Test func dictationEndsOnlyWhenTheMicrophoneIsLostAndSaysWhy() {
         typealias Kind = AVAudioSession.InterruptionType
         #expect(DictationAudioPolicy.interruptionNotice(type: Kind.began.rawValue) != nil)

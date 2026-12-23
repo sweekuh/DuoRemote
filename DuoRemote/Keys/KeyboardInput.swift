@@ -9,7 +9,7 @@ import UIKit
 final class HardwareKeyboard {
     static let shared = HardwareKeyboard()
 
-    private(set) var isConnected = GCKeyboard.coalesced != nil
+    private(set) var isConnected = HardwareKeyboard.present
 
     private init() {
         for name in [Notification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect] {
@@ -20,7 +20,15 @@ final class HardwareKeyboard {
         }
     }
 
-    private func refresh() { isConnected = GCKeyboard.coalesced != nil }
+    private func refresh() { isConnected = Self.present }
+
+    private static var present: Bool {
+        #if DEBUG
+        // The simulator doesn't always report a keyboard: lets full screen be seen there.
+        if ProcessInfo.processInfo.arguments.contains("-hardwareKeyboard") { return true }
+        #endif
+        return GCKeyboard.coalesced != nil
+    }
 
     #if DEBUG
     /// The simulator reports the Mac's own keyboard, which would hide the deck's keys.

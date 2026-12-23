@@ -435,7 +435,6 @@ private struct SessionBar: View {
     @Binding var keyboardShown: Bool
     @Binding var composeShown: Bool
     let collapse: () -> Void
-    @State private var confirmDisconnect = false
 
     var body: some View {
         VStack(spacing: 4) {
@@ -488,15 +487,6 @@ private struct SessionBar: View {
         } else {
             KeyBar(session: session, keyboardShown: $keyboardShown) { EmptyView() }
         }
-    }
-}
-
-private extension View {
-    func barButton() -> some View {
-        labelStyle(.iconOnly)
-            .font(.title3)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(.rect)
     }
 }
 
