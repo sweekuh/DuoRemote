@@ -24,6 +24,12 @@ enum DemoFramebuffer {
         defer { UIGraphicsPopContext() }
 
         let w = CGFloat(width), h = CGFloat(height)
+        #if DEBUG
+        if let desktop = storeDesktop {
+            desktop.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
+            return SurfaceBox(surface: surface, size: CGSize(width: width, height: height))
+        }
+        #endif
         let bg = CGGradient(colorsSpace: nil, colors: [UIColor(red: 0.04, green: 0.10, blue: 0.29, alpha: 1).cgColor, UIColor.systemTeal.cgColor] as CFArray, locations: nil)!
         ctx.drawLinearGradient(bg, start: .zero, end: CGPoint(x: w, y: h), options: [])
 
@@ -57,6 +63,12 @@ enum DemoFramebuffer {
         drawDialog(in: CGRect(x: 1700, y: 500, width: 640, height: 560))
         return SurfaceBox(surface: surface, size: CGSize(width: width, height: height))
     }
+
+    #if DEBUG
+    /// `-demoDesktop <path>`: a sample desktop to show instead, for App Store screenshots.
+    private static let storeDesktop: UIImage? =
+        UserDefaults.standard.string(forKey: "demoDesktop").flatMap(UIImage.init(contentsOfFile:))
+    #endif
 
     /// Where the demo dialog's buttons are, for tests.
     static let dialogButtons = (dontAllow: CGRect(x: 1736, y: 960, width: 274, height: 64),

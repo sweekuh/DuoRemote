@@ -1,0 +1,18 @@
+{
+  "sizes": {
+    "iphone": [[1320, 2868], [1206, 2622]],
+    "duo": [[2007, 2853]],
+    "ipad": [[2064, 2752]]
+  },
+  "shots": [
+    { "file": "iphone-1", "text": "Your Mac is\na tap away.", "glow": "#1f7f8c" },
+    { "file": "iphone-2", "text": "Answer what’s\nholding things up.", "glow": "#8a4f78" },
+    { "file": "iphone-3", "text": "Zoom in. Hit\nsmall targets.", "glow": "#3c4f9a" },
+    { "file": "iphone-4", "text": "Every Mac shortcut,\nin reach.", "glow": "#1f7f8c" },
+    { "file": "duo-1", "text": "Half-fold it. It’s a laptop.", "glow": "#1f7f8c" },
+    { "file": "duo-2", "text": "Hold ⌘ and see what it does.", "glow": "#3c4f9a" },
+    { "file": "duo-3", "text": "Add a keyboard. Fill the screen.", "glow": "#8a4f78", "landscape": true },
+    { "file": "ipad-1", "text": "Your Mac, with room to work.", "glow": "#1f7f8c" },
+    { "file": "ipad-2", "text": "Add a keyboard. Fill the screen.", "glow": "#8a4f78", "landscape": true }
+  ]
+}
