@@ -1,0 +1,75 @@
+<!doctype html><meta charset=utf-8><title>Sample desktop for App Store screenshots</title>
+<!-- desktop.html?export | ?dialog | ?code. Every app and file here is made up. -->
+<style>
+*{box-sizing:border-box;margin:0}body{width:1440px;height:900px;overflow:hidden;font:15px/1.45 Inter,-apple-system,sans-serif;color:#1c2330;position:relative;
+background:radial-gradient(90% 70% at 78% 100%,#f3a27a 0,#c06f86 26%,transparent 62%),radial-gradient(80% 90% at 20% 100%,#1f7f8c 0,transparent 60%),linear-gradient(#0d1b3a,#2b3a78 60%,#5a4a8c)}
+.hill{position:absolute;left:-5%;width:110%;border-radius:50% 50% 0 0/100% 100% 0 0}
+.bar{position:absolute;inset:0 0 auto;height:28px;background:#0b142c88;color:#fff;font-size:14px;display:flex;gap:20px;align-items:center;padding:0 16px}.bar b{font-weight:700}.bar i{margin-left:auto;font-style:normal}
+.win{position:absolute;border-radius:13px;background:#fbfbfd;box-shadow:0 24px 60px #0007,0 0 0 1px #0003;overflow:hidden}
+.top{height:44px;display:flex;align-items:center;gap:8px;padding:0 15px;font-weight:600;font-size:15px;border-bottom:1px solid #0001}
+.top s{width:13px;height:13px;border-radius:50%;background:#ff5f57}.top s+s{background:#febc2e}.top s+s+s{background:#28c840}.top span{margin-left:12px}
+.dark{background:#171b26;color:#dfe5f2}.dark .top{border-color:#fff1}
+.dock{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);display:flex;gap:11px;padding:9px 11px;border-radius:22px;background:#ffffff38;box-shadow:inset 0 0 0 1px #fff3}
+.dock div{width:50px;height:50px;border-radius:12px;display:grid;place-items:center;color:#fff;font-weight:700;font-size:22px}
+pre{font:15.5px/1.62 "DejaVu Sans Mono",Menlo,monospace;padding:16px 20px;white-space:pre}
+.g{color:#7bd88f}.b{color:#7fb7ff}.o{color:#ffb27a}.p{color:#d3a4ff}.d{color:#7c869c}
+</style><body>
+<div class=hill style="bottom:-120px;height:330px;background:linear-gradient(#24476e,#142a4a)"></div>
+<div class=hill style="bottom:-190px;left:22%;height:380px;background:linear-gradient(#1c3a5c,#0e1f39)"></div>
+<div class=bar><b id=app></b><span>File</span><span>Edit</span><span>View</span><span>Window</span><span>Help</span><i>Tue 9:41 AM</i></div>
+<div id=w></div>
+<div class=dock id=dock></div>
+<script>
+const top_=t=>`<div class=top><s></s><s></s><s></s><span>${t}</span></div>`;
+const shots=[['#f0a27c','#5d4a8a'],['#6fc3c9','#1d4d72'],['#e8c27a','#a04f4a'],['#90b6e8','#36407c'],['#d98aa0','#40306a']];
+const scene=(a,b)=>`background:radial-gradient(circle at 70% 38%,#fff5dc 0 6%,transparent 7%),linear-gradient(${a},${b} 62%,#14203c 62.5%)`;
+const film=pct=>`<div class="win dark" style="left:70px;top:62px;width:930px;height:640px">${top_('Harbor at Dusk')}
+<div style="display:flex;height:400px"><div style="flex:1;margin:18px 9px 18px 18px;border-radius:9px;${scene('#f3a27a','#7a5596')}"></div>
+<div style="width:250px;margin:18px 18px 18px 9px;font-size:16px"><p style="font-size:14px;color:#8f9bb5">Exporting</p><p style="font-size:62px;font-weight:700;letter-spacing:-3px;line-height:1.15">${pct}%</p>
+<div style="height:10px;border-radius:5px;background:#ffffff1c;margin:10px 0 14px"><div style="width:${pct}%;height:100%;border-radius:5px;background:#5cc9d2"></div></div><p class=busy>About 6 minutes left</p><p class=busy style="color:#8f9bb5;margin-top:16px">3840 × 2160<br>24 frames a second</p></div></div>
+<div style="padding:0 18px;display:grid;gap:9px"><div style="display:flex;gap:5px">${[2,3,1.4,2.4,1.8].map((f,i)=>`<div style="flex:${f};height:84px;border-radius:7px;${scene(...shots[i])}"></div>`).join('')}</div>
+<div class=busy style="height:50px;border-radius:7px;background:#1f5a60;overflow:hidden;display:flex;align-items:center;gap:3px;padding:0 6px">${Array.from({length:128},(_,i)=>`<i style="flex:1;border-radius:2px;background:#7fd6da;height:${12+30*Math.abs(Math.sin(i*.37)*Math.cos(i*.11))}px"></i>`).join('')}</div></div></div>`;
+const notes=`<div class=win style="left:1040px;top:104px;width:340px;height:420px">${top_('Launch list')}<div style="padding:16px 20px;font-size:18px;line-height:2.1">${['Color pass','Sound mix','Captions'].map(x=>`<div>✓&nbsp; <span style="color:#7a8397;text-decoration:line-through">${x}</span></div>`).join('')}${['Export the film','Send to Priya','Book the room'].map(x=>`<div>○&nbsp; ${x}</div>`).join('')}</div></div>`;
+// Same place as DemoFramebuffer.dialogButtons, so the demo's click targets line up.
+// The simulator's text reader misses the dialog's words beside other small text or the waveform.
+const quiet='<style>.busy{visibility:hidden}</style>';
+const dialog=quiet+`<div style="position:absolute;left:850px;top:250px;width:320px;height:280px;border-radius:18px;background:#f5f5f6;box-shadow:0 18px 60px #0009;text-align:center;padding:20px">
+<div style="width:56px;height:56px;border-radius:13px;margin:0 auto 12px;background:linear-gradient(140deg,#5cc9d2,#2b5b9b);color:#fff;font:700 28px/56px Inter">R</div>
+<div style="font-weight:700;font-size:15px;line-height:1.3">“Reel Room” would like to access files in your Documents folder.</div><div style="font-size:12px;color:#444;margin-top:12px;line-height:1.35">The finished film will be saved there.</div>
+<div style="position:absolute;left:18px;top:230px;width:137px;height:32px;border-radius:16px;background:#dbdbdb;font:500 13px/32px Inter">Don’t Allow</div><div style="position:absolute;left:165px;top:230px;width:137px;height:32px;border-radius:16px;background:#0a73f2;color:#fff;font:500 13px/32px Inter">Allow</div></div>`;
+const code=`<div class="win dark" style="left:60px;top:58px;width:800px;height:680px">${top_('Tides.swift')}<pre><span class=p>struct</span> <span class=b>TideTable</span> {
+    <span class=p>let</span> harbor: <span class=b>String</span>
+    <span class=p>let</span> heights: [<span class=b>Double</span>]
+
+    <span class=d>/// The next high water after a given hour.</span>
+    <span class=p>func</span> nextHigh(after hour: <span class=b>Int</span>) -> <span class=b>Int</span>? {
+        heights.indices.dropFirst(hour + <span class=o>1</span>).first {
+            $0 > <span class=o>0</span> && $0 < heights.count - <span class=o>1</span>
+                && heights[$0] > heights[$0 - <span class=o>1</span>]
+                && heights[$0] > heights[$0 + <span class=o>1</span>]
+        }
+    }
+
+    <span class=p>var</span> range: <span class=b>Double</span> {
+        (heights.max() ?? <span class=o>0</span>) - (heights.min() ?? <span class=o>0</span>)
+    }
+}
+
+<span class=p>extension</span> <span class=b>TideTable</span> {
+    <span class=p>static let</span> sample = <span class=b>TideTable</span>(
+        harbor: <span class=g>"North Quay"</span>,
+        heights: [<span class=o>0.4</span>, <span class=o>1.1</span>, <span class=o>2.6</span>, <span class=o>3.2</span>, <span class=o>2.4</span>])</pre></div>
+<div class="win" style="left:900px;top:92px;width:480px;height:300px">${top_('North Quay')}<svg viewBox="0 0 480 256" width=480><path d="M0 170C60 170 70 60 130 60S200 190 260 190 330 80 390 80 450 160 480 165V256H0Z" fill="#5cc9d2" opacity=.35 /><path d="M0 170C60 170 70 60 130 60S200 190 260 190 330 80 390 80 450 160 480 165" fill=none stroke="#1d7c88" stroke-width=5 /><circle cx=130 cy=60 r=9 fill="#e5764f"/><text x=150 y=46 font-size=20 font-weight=700 fill="#1c2330">High 3.2 m</text></svg></div>
+<div class="win dark" style="left:900px;top:424px;width:480px;height:314px">${top_('Build')}<pre><span class=d>~/tides</span> swift test
+
+Building for debugging…
+<span class=g>✔</span> nextHigh finds the peak
+<span class=g>✔</span> range spans low to high
+<span class=g>✔</span> sample has a high water
+
+<span class=g>42 tests passed</span></pre></div>`;
+const v=location.search.slice(1)||'export';
+app.textContent=v=='code'?'Code Desk':'Reel Room';
+w.innerHTML=v=='code'?code:v=='dialog'?film(98)+dialog:film(82)+notes;
+dock.innerHTML=[['R','#5cc9d2,#2b5b9b'],['C','#38445f,#151b2a'],['L','#ffe2a8,#e5a24f'],['M','#8fb8ff,#3c5fd0'],['P','#ffa58f,#c24b67'],['S','#a7e3b5,#2f8f6a']].map(([a,b])=>`<div style="background:linear-gradient(${b})">${a}</div>`).join('');
+</script>

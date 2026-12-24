@@ -1,0 +1,39 @@
+<!doctype html><meta charset=utf-8><title>App Store screenshot frame</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{overflow:hidden;color:#f4f6fb;font-family:"Inter Display",Inter,-apple-system,sans-serif;width:100vw;height:100vh;position:relative;background:#0c1424}
+body:before{content:"";position:absolute;inset:0;background:radial-gradient(80% 45% at 50% 106%,var(--glow),transparent 74%)}
+h1{position:absolute;left:var(--m);right:var(--m);top:var(--t);font-size:var(--f);line-height:1.03;letter-spacing:-.036em;font-weight:650;white-space:pre-line}
+.shot{position:absolute;overflow:hidden;background-repeat:no-repeat;box-shadow:0 0 0 calc(var(--f)*.03) #34405a,0 calc(var(--f)*.4) calc(var(--f)*1.1) #000a}
+</style><h1 id=h></h1><div id=s></div>
+<script>
+// Lays out one screenshot. `img` is the capture; every layout shows it as captured, whole or cropped.
+async function draw(shot, src) {
+  const W = innerWidth, H = innerHeight, img = new Image(); img.src = src; await img.decode();
+  const iw = img.naturalWidth, ih = img.naturalHeight, phone = H / W > 1.8, wide = W > H;
+  const f = phone ? W * .118 : wide ? H * .074 : W * .082, lines = shot.text.split('\n').length;
+  const top = phone ? H * .055 : H * .05, body = top + f * 1.03 * lines + f * .62, set = (k, v) => document.body.style.setProperty(k, v);
+  set('--f', f + 'px'); set('--t', top + 'px'); set('--glow', shot.glow); set('--m', (phone ? W * .075 : W * .06) + 'px');
+  h.textContent = shot.text; await document.fonts.ready;
+  // A piece of the capture (fractions of it), `w` wide on the page.
+  const piece = (x0, y0, x1, y1, w, left, y, css = '') => {
+    const k = w / ((x1 - x0) * iw), d = document.createElement('div'); d.className = 'shot';
+    d.style.cssText = `left:${left}px;top:${y}px;width:${w}px;height:${(y1 - y0) * ih * k}px;background-image:url("${src}");background-size:${iw * k}px ${ih * k}px;background-position:${-x0 * iw * k}px ${-y0 * ih * k}px;${css}`;
+    s.append(d); return (y1 - y0) * ih * k;
+  };
+  if (shot.layout === 'laptop') {
+    // The two halves either side of the fold: screen upright, keys tilted towards you.
+    const w = W * .735, x = (W - w) / 2, r = w * .035;
+    const a = piece(0, 0, 1, .4945, w, x, body, `border-radius:${r}px ${r}px 0 0`);
+    piece(0, .5065, 1, 1, w, x, body + a + w * .008, `border-radius:0 0 ${r}px ${r}px;transform-origin:50% 0;transform:perspective(${w * 2.1}px) rotateX(22deg) scaleY(1.04)`);
+  } else if (shot.layout === 'crop') {
+    const [x0, y0, x1, y1] = shot.crop, m = W * .06, w = shot.bleed ? W - m + f : W - 2 * m;
+    piece(x0, y0, x1, y1, w, m, body, `border-radius:${f * .45}px`);
+  } else if (shot.layout === 'bleed') {
+    const w = W * .86; piece(0, shot.from || 0, 1, 1, w, (W - w) / 2, body, `border-radius:${w * .125}px`);
+  } else {
+    const w = Math.min(W * .88, (H - body - H * .045) * iw / ih);
+    piece(0, 0, 1, 1, w, (W - w) / 2, body, `border-radius:${w * (phone ? .125 : .022)}px`);
+  }
+}
+</script>
