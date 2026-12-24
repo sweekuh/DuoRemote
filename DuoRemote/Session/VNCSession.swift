@@ -505,6 +505,9 @@ final class VNCSession {
 
     var canSendInput: Bool { gate.allowsInput(connected: status == .connected) }
 
+    /// Still controlling, even while a resized Mac screen waits for its next frame.
+    var isControlling: Bool { status == .connected && gate.mode == .control }
+
     /// Switches to control if connected and this connection has drawn a frame.
     @discardableResult
     func requestControl() -> Bool {

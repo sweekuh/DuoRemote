@@ -1437,6 +1437,7 @@ struct LiveMicLifecycleTests {
         typealias Reason = LiveMicLifecycle.StopReason
         #expect(Reason.transport(closeCode: .policyViolation, error: nil) == .remoteSocketClosed(code: 1008))
         #expect(Reason.transport(closeCode: .invalid, error: URLError(.networkConnectionLost)) == .networkError(code: -1005))
+        #expect(Reason.transport(closeCode: .invalid, error: POSIXError(.ENOTCONN)) == .networkError(code: 57))
         #expect(Reason.transport(closeCode: .invalid, error: nil) == .unknown)
         #expect(Reason.transport(closeCode: .invalid, error: URLError(.cancelled)) == .unknown)
         #expect(Reason.transport(closeCode: .invalid, error: NSError(domain: "Synthetic", code: 1)) == .unknown)
@@ -1799,6 +1800,82 @@ struct LiveMicAudioPolicyTests {
     }
 }
 
+struct LiveMicRecoveryTests {
+    private typealias Reason = LiveMicLifecycle.StopReason
+    private let start = ContinuousClock.now
+
+    @Test func aFirstStartThatFailsIsReportedNotRetried() {
+        var recovery = LiveMicRecovery()
+        #expect(recovery.delay(after: .receiverUnreachable, at: start) == nil)
+    }
+
+    @Test func aDroppedLinkReopensAndBacksOff() {
+        var recovery = LiveMicRecovery()
+        recovery.wentLive(at: start)
+        #expect(recovery.delay(after: .remoteSocketClosed(code: 1008), at: start + .seconds(25)) == .milliseconds(300))
+        #expect(recovery.delay(after: .receiverBusy, at: start + .seconds(26)) == .seconds(1))
+        #expect(recovery.delay(after: .receiverUnreachable, at: start + .seconds(28)) == .seconds(2))
+    }
+
+    @Test func itGivesUpAfterAMinuteWithoutASettledLink() {
+        var recovery = LiveMicRecovery()
+        recovery.wentLive(at: start)
+        #expect(recovery.delay(after: .networkError(code: -1005), at: start + .seconds(20)) != nil)
+        // Briefly live, then dropped again: still the same failure.
+        recovery.wentLive(at: start + .seconds(50))
+        #expect(recovery.delay(after: .remoteSocketClosed(code: 1011), at: start + .seconds(52)) != nil)
+        #expect(recovery.delay(after: .networkError(code: -1005), at: start + .seconds(81)) == nil)
+    }
+
+    @Test func aSettledLinkStartsAFreshMinute() {
+        var recovery = LiveMicRecovery()
+        recovery.wentLive(at: start)
+        _ = recovery.delay(after: .networkError(code: -1005), at: start + .seconds(20))
+        recovery.wentLive(at: start + .seconds(22))
+        #expect(recovery.delay(after: .networkError(code: -1005), at: start + .seconds(600)) == .milliseconds(300))
+    }
+
+    @Test func whatTheUserTheMacOrIOSDecidedStaysStopped() {
+        let final: [Reason] = [
+            .explicitStop, .controlLost, .macLocked, .screenClosed, .sessionEnded, .appInactive, .appBackgrounded,
+            .pairingRemoved, .dictationStarted, .eligibilityLost, .permissionDenied, .audioInterruption,
+            .audioRouteChanged, .audioRouteUnverified(.running), .audioConfigurationChanged, .receiverUnauthorized, .receiverMessageUnexpected,
+            .remoteSocketClosed(code: 1003), .unknown,
+        ]
+        for reason in final {
+            var recovery = LiveMicRecovery()
+            recovery.wentLive(at: start)
+            #expect(recovery.delay(after: reason, at: start + .seconds(30)) == nil, "\(reason)")
+        }
+    }
+
+    @Test func aReconnectKeepsTheSameMicrophone() throws {
+        let port = { (uid: String) in LiveMicInputIdentity.Port(uid: uid, kind: "Synthetic", dataSourceID: nil) }
+        let first = try #require(LiveMicInputIdentity(ports: [port("first")]))
+        let other = try #require(LiveMicInputIdentity(ports: [port("other")]))
+        #expect(LiveMicAudioPolicy.resumeStopReason(began: nil, now: first) == nil)
+        #expect(LiveMicAudioPolicy.resumeStopReason(began: first, now: first) == nil)
+        #expect(LiveMicAudioPolicy.resumeStopReason(began: first, now: other) == .audioRouteChanged)
+    }
+
+    @Test func resumingIgnoresTheOldAttemptAndStopStillWins() throws {
+        var mic = LiveMicLifecycle()
+        let began = mic.begin()
+        let first = try #require(began)
+        mic.markLive(first)
+        let resumed = mic.resume(from: first)
+        let second = try #require(resumed)
+        #expect(mic.state == .connecting)
+        #expect(!mic.isCurrent(first))
+        let stopped = mic.end(.off, reason: .explicitStop)
+        #expect(stopped)
+        let revived = mic.markLive(second)
+        #expect(!revived)
+        let again = mic.resume(from: second)
+        #expect(again == nil)
+    }
+}
+
 @MainActor
 struct LiveMicKnownLockTests {
     @Test func noKnownLockDoesNotBlockCapture() {
@@ -2075,35 +2152,28 @@ struct LiveMicForwardingEntryTests {
         try record(try await stats(), testCase: "five_second_mute_explicit_unmute")
     }
 
-    @Test func aPauseWithoutFramesClosesAndNeverReconnects() async throws {
+    @Test func aPauseWithoutFramesReconnectsByItselfUntilStop() async throws {
         _ = try await stats(reset: true)
         let source = SyntheticForwardingCapture(.missingFrames)
         let mic = try microphone(source)
         defer { mic.stop() }
         mic.start(destination: try destination(), stillAllowed: { true }, mayCapture: { true })
-        try await wait {
-            if case .failed = mic.state { return true }
-            return false
-        }
-        try await wait { try await !stats().active }
-        let closed = try await stats()
-        #expect(closed.connections == 1)
-        #expect(closed.lastCloseCode == 1008)
-        #expect(closed.burst1Frames > 0)
-        #expect(closed.burst2Frames == 0)
-        #expect(source.starts == 1)
-        #expect(source.stops == 1)
-        #expect(mic.stopNotice?.contains("timed out") == true)
-        try record(closed, testCase: "missing_frames_closes")
-        let cause = mic.lastStopReason
-        mic.dismissStopNotice()
-        source.lateFrame()
-        try await Task.sleep(for: .milliseconds(250))
-        #expect(mic.state == .off)
+        try await wait(20) { mic.isResuming }
+        #expect(mic.isOn)
         #expect(mic.stopNotice == nil)
-        #expect(mic.lastStopReason == cause)
-        #expect(source.starts == 1)
-        #expect(try await stats().connections == 1)
+        #expect(source.stops == 1)
+        try await wait { mic.state == .live && mic.hasSentAudio }
+        let reopened = try await stats()
+        #expect(reopened.connections == 2)
+        #expect(reopened.lastCloseCode == 1008)
+        #expect(source.starts == 2)
+        try record(reopened, testCase: "missing_frames_reconnects")
+        mic.stop()
+        try await wait { try await !stats().active }
+        try await Task.sleep(for: .seconds(1))
+        #expect(mic.state == .off)
+        #expect(source.starts == 2)
+        #expect(try await stats().connections == 2)
     }
 
     @Test func captureEligibilityLossAfterReadyProducesVisibleReasonWithoutStartingCapture() async throws {
