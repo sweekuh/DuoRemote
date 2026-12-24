@@ -115,4 +115,82 @@ struct VoiceDeckRenderTests {
         }
     }
 }
+
+/// The iPhone Duo and iPad App Store captures, drawn at those sizes on any iPhone simulator.
+/// Set STORE_RENDER_DIR to an output folder and STORE_DESKTOPS to tools/store.
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["STORE_RENDER_DIR"] != nil,
+                "App Store captures require an explicit output directory"))
+@MainActor
+struct StoreRenderTests {
+    @Test func renderDuoAndPad() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let folder = try #require(env["STORE_RENDER_DIR"]), desktops = try #require(env["STORE_DESKTOPS"])
+        let defaults = UserDefaults.standard
+        let old = ["deckMode", "demoDesktop", "popupHelper"].map { ($0, defaults.object(forKey: $0)) }
+        defer {
+            old.forEach { defaults.set($0.1, forKey: $0.0) }
+            HardwareKeyboard.shared.setConnectedForTesting(false)
+        }
+        defaults.set(DeckMode.trackpad.rawValue, forKey: "deckMode")
+        defaults.set(false, forKey: "popupHelper")
+        let duo = CGSize(width: 669, height: 951), pad = CGSize(width: 1032, height: 1376)
+        for (name, desktop, size, scale, folded) in [
+            ("duo-1", "export", duo, 3.0, true),
+            ("duo-2", "export", duo, 3.0, true),
+            ("duo-3", "code", CGSize(width: duo.height, height: duo.width), 3.0, false),
+            ("ipad-1", "export", pad, 2.0, true),
+            ("ipad-2", "code", CGSize(width: pad.height, height: pad.width), 2.0, false),
+        ] {
+            defaults.set("\(desktops)/desktop-\(desktop).jpg", forKey: "demoDesktop")
+            let picture = try #require(DemoFramebuffer.storeDesktop)
+            HardwareKeyboard.shared.setConnectedForTesting(!folded)
+            let store = HostStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+            let coordinator = SessionCoordinator(store: store)
+            coordinator.openDemo()
+            let session = try #require(coordinator.active)
+            session.requestControl()
+            if name == "duo-2" { session.modifiers.hold(.command) }
+            let fold = folded ? CGRect(x: 0, y: size.height / 2 - 6, width: size.width, height: 12) : nil
+            let host = UIHostingController(rootView: SessionScreen(session: session, coordinator: coordinator, previewFold: fold)
+                .frame(width: size.width, height: size.height))
+            host.safeAreaRegions = []
+            let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            // Long enough for full screen to fade its buttons.
+            try await Task.sleep(for: .seconds(7))
+
+            // Metal content isn't in a view snapshot: put the same desktop where the viewport draws it.
+            let canvas = try #require(canvas(in: host.view))
+            let shown = session.viewport.contentFrame
+            #expect(shown.width > 0 && shown.intersects(canvas.bounds))
+            let holder = CALayer(), mac = CALayer()
+            holder.frame = canvas.bounds
+            holder.masksToBounds = true
+            mac.frame = shown
+            mac.contents = picture.cgImage
+            holder.addSublayer(mac)
+            canvas.layer.insertSublayer(holder, at: 0)
+            try await Task.sleep(for: .milliseconds(300))
+
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = scale
+            format.opaque = true
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                host.view.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+            let data = try #require(image.pngData())
+            try data.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
+            window.isHidden = true
+        }
+    }
+
+    private func canvas(in view: UIView) -> RemoteCanvasView? {
+        if let view = view as? RemoteCanvasView { return view }
+        for child in view.subviews {
+            if let found = canvas(in: child) { return found }
+        }
+        return nil
+    }
+}
 #endif

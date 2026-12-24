@@ -20,24 +20,9 @@ async function frames(browser, captures) {
     if (!source) { console.log('no capture for', shot.file); continue; }
     for (const size of sizes[shot.file.split('-')[0]]) {
       const [width, height] = shot.landscape ? [...size].reverse() : size;
-      const phone = shot.file.startsWith('iphone');
       const page = await browser.newPage({ viewport: { width, height } });
       await page.goto(`file://${__dirname}/frame.html`);
-      await page.evaluate(async ({ shot, source, width, height, phone }) => {
-        const f = phone ? width * .107 : Math.min(width, height) * .062, lines = shot.text.split('\n').length;
-        const top = phone ? height * .062 : height * .055, bottom = phone ? height * .035 : height * .04;
-        const img = document.getElementById('i');
-        img.src = 'file://' + source;
-        await img.decode();
-        const room = height - top - f * 1.04 * lines - f * .7 - bottom;
-        const w = Math.min(width - f * 1.2, room * img.naturalWidth / img.naturalHeight);
-        const set = (k, v) => document.body.style.setProperty(k, v);
-        set('--f', f + 'px'); set('--t', top + 'px'); set('--b', bottom + 'px'); set('--w', w + 'px');
-        set('--m', (width - w) / 2 + 'px'); set('--r', w * (phone ? .125 : .03) + 'px');
-        set('--glow', shot.glow); set('--x', shot.landscape ? '80%' : '50%');
-        document.getElementById('h').textContent = shot.text;
-        await document.fonts.ready;
-      }, { shot, source, width, height, phone });
+      await page.evaluate(([shot, source]) => draw(shot, 'file://' + source), [shot, source]);
       await page.screenshot({ path: `${root}/docs/store/${shot.file}-${width}x${height}.jpg`, type: 'jpeg', quality: 92 });
       await page.close();
     }

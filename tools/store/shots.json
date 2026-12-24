@@ -5,14 +5,14 @@
     "ipad": [[2064, 2752]]
   },
   "shots": [
-    { "file": "iphone-1", "text": "Your Mac is\na tap away.", "glow": "#1f7f8c" },
-    { "file": "iphone-2", "text": "Answer what’s\nholding things up.", "glow": "#8a4f78" },
-    { "file": "iphone-3", "text": "Zoom in. Hit\nsmall targets.", "glow": "#3c4f9a" },
-    { "file": "iphone-4", "text": "Every Mac shortcut,\nin reach.", "glow": "#1f7f8c" },
-    { "file": "duo-1", "text": "Half-fold it. It’s a laptop.", "glow": "#1f7f8c" },
-    { "file": "duo-2", "text": "Hold ⌘ and see what it does.", "glow": "#3c4f9a" },
-    { "file": "duo-3", "text": "Add a keyboard. Fill the screen.", "glow": "#8a4f78", "landscape": true },
-    { "file": "ipad-1", "text": "Your Mac, with room to work.", "glow": "#1f7f8c" },
-    { "file": "ipad-2", "text": "Add a keyboard. Fill the screen.", "glow": "#8a4f78", "landscape": true }
+    { "file": "iphone-1", "text": "Check on your\nMac from lunch.", "glow": "#1f7f8c", "layout": "bleed" },
+    { "file": "iphone-2", "text": "It’s waiting for\nan answer. Tap.", "glow": "#8a4f78", "layout": "bleed" },
+    { "file": "iphone-3", "text": "Your phone is\nthe trackpad.", "glow": "#3c4f9a", "layout": "bleed" },
+    { "file": "iphone-4", "text": "Type like you’re\nsitting at it.", "glow": "#1f7f8c" },
+    { "file": "duo-1", "text": "Fold it halfway.\nNow it’s a laptop.", "glow": "#1f7f8c", "layout": "laptop" },
+    { "file": "duo-2", "text": "Hold ⌘. The keys\nshow what they do.", "glow": "#3c4f9a", "layout": "crop", "crop": [0, 0.572, 0.6, 1], "bleed": true },
+    { "file": "duo-3", "text": "Bring a keyboard. Get the whole screen.", "glow": "#8a4f78", "landscape": true },
+    { "file": "ipad-1", "text": "Your Mac up top.\nA full keyboard below.", "glow": "#1f7f8c" },
+    { "file": "ipad-2", "text": "Nothing on screen but your Mac.", "glow": "#8a4f78", "landscape": true }
   ]
 }

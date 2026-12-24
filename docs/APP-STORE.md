@@ -55,19 +55,19 @@ Live Mic, an optional experimental feature, needs a separate receiver and a virt
 
 ## Screenshots
 
-Finished files are in `docs/store/`. The app’s screens are real captures. The desktop on them is a made-up sample from `tools/store/desktop.html`, with no real person’s data.
+Finished files are in `docs/store/`. The app’s screens come from the app itself: iPhone from the simulator, iPhone Duo and iPad from `StoreRenderTests`, which places the desktop where the app draws it. The desktop is a made-up sample from `tools/store/desktop.html`, with no real person’s data.
 
 | File | Headline | Shows |
 | --- | --- | --- |
-| iphone-1 | Your Mac is a tap away. | Watching an export finish, in Observing |
-| iphone-2 | Answer what’s holding things up. | The dialog card with large buttons |
-| iphone-3 | Zoom in. Hit small targets. | Zoomed to the pointer, with the trackpad |
-| iphone-4 | Every Mac shortcut, in reach. | The keyboard deck |
-| duo-1 | Half-fold it. It’s a laptop. | Full keyboard and trackpad below the Mac |
-| duo-2 | Hold ⌘ and see what it does. | Shortcut labels on the keys |
-| duo-3 | Add a keyboard. Fill the screen. | Full screen, landscape |
-| ipad-1 | Your Mac, with room to work. | Laptop layout in portrait |
-| ipad-2 | Add a keyboard. Fill the screen. | Full screen, landscape |
+| iphone-1 | Check on your Mac from lunch. | Zoomed in on an export, observing |
+| iphone-2 | It’s waiting for an answer. Tap. | The dialog card with large buttons |
+| iphone-3 | Your phone is the trackpad. | Zoomed to the pointer, in control |
+| iphone-4 | Type like you’re sitting at it. | The keyboard deck |
+| duo-1 | Fold it halfway. Now it’s a laptop. | The Mac above, full keyboard and trackpad below, tilted at the fold |
+| duo-2 | Hold ⌘. The keys show what they do. | Close-up of the shortcut labels |
+| duo-3 | Bring a keyboard. Get the whole screen. | Full screen, landscape |
+| ipad-1 | Your Mac up top. A full keyboard below. | Laptop layout in portrait |
+| ipad-2 | Nothing on screen but your Mac. | Full screen, landscape |
 
 Sizes in pixels, portrait: iPhone 1206 × 2622 and 1320 × 2868, iPhone Duo 2007 × 2853, iPad 13-inch 2064 × 2752. Apple needs the medium iPhone size, and the iPad size for as long as the app runs on iPad. It takes up to 10 per size, with no transparency.
 

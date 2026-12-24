@@ -66,8 +66,9 @@ enum DemoFramebuffer {
 
     #if DEBUG
     /// `-demoDesktop <path>`: a sample desktop to show instead, for App Store screenshots.
-    private static let storeDesktop: UIImage? =
+    static var storeDesktop: UIImage? {
         UserDefaults.standard.string(forKey: "demoDesktop").flatMap(UIImage.init(contentsOfFile:))
+    }
     #endif
 
     /// Where the demo dialog's buttons are, for tests.
