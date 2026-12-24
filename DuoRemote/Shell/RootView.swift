@@ -1,3 +1,4 @@
+import AppIntents
 import SwiftUI
 
 /// Hosts list ↔ session screen, cross-faded.
@@ -26,6 +27,13 @@ struct RootView: View {
             coordinator.scenePhaseChanged(phase)
             if phase == .active { SkyTheme.shared.refresh() }
         }
+        .onChange(of: AppLock.shared.isLocked ? nil : ConnectRequests.shared.hostID, initial: true) { _, id in
+            guard let id else { return }
+            ConnectRequests.shared.hostID = nil
+            if let host = coordinator.store.host(withID: id) { coordinator.connect(host) }
+        }
+        // Siri knows the Macs by name.
+        .onChange(of: coordinator.store.hosts.map(\.name), initial: true) { DistantTapShortcuts.updateAppShortcutParameters() }
         .onAppear { SkyTheme.shared.start() }
     }
 }

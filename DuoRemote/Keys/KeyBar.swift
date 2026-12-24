@@ -6,11 +6,13 @@ import SwiftUI
 /// The modifier and navigation groups are separate views so the shell can split them (e.g. around a fold).
 struct KeyBar<Accessory: View>: View {
     let session: VNCSession
+    let coordinator: SessionCoordinator
     @Binding var keyboardShown: Bool
     let accessory: Accessory
 
-    init(session: VNCSession, keyboardShown: Binding<Bool>, @ViewBuilder accessory: () -> Accessory) {
+    init(session: VNCSession, coordinator: SessionCoordinator, keyboardShown: Binding<Bool>, @ViewBuilder accessory: () -> Accessory) {
         self.session = session
+        self.coordinator = coordinator
         self._keyboardShown = keyboardShown
         self.accessory = accessory()
     }
@@ -57,6 +59,7 @@ struct KeyBar<Accessory: View>: View {
         ScrollView(.horizontal) {
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
+                    KeyBarShortcuts(session: session, coordinator: coordinator)
                     KeyBarNavigationKeys(session: session)
                     KeyBarMouseKeys(session: session)
                     KeyBarModifierKeys(session: session)
@@ -78,6 +81,18 @@ struct KeyBar<Accessory: View>: View {
 }
 
 // MARK: - Groups
+
+/// The user's own keys, first in the row so they're always in view.
+struct KeyBarShortcuts: View {
+    let session: VNCSession
+    let coordinator: SessionCoordinator
+
+    var body: some View {
+        ShortcutsButton(session: session, coordinator: coordinator) {
+            KeyCap(label: Image(systemName: "square.grid.2x2"), state: .off, accent: .key)
+        }
+    }
+}
 
 /// ⌘ ⌥ ⌃ ⇧. Tap = latch; double-tap = lock; tap again = off.
 struct KeyBarModifierKeys: View {

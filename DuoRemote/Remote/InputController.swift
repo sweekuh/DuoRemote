@@ -60,7 +60,7 @@ final class InputController {
         switch intent {
         case let .pointerDelta(d, speed, direct):
             var g = Self.gain(speed: speed, precision: Self.precision(scale: vp.scale))
-            if direct { g = min(g, 1) }
+            if direct { g = min(g, 1) } else { g *= Self.trackingSpeed }
             g /= max(vp.scale, 0.0001)
             trail.append(session.pointer)
             if trail.count > 128 { trail.removeFirst(trail.count - 128) }
@@ -159,6 +159,13 @@ final class InputController {
         let t = min(max((speed - 250) / 1500, 0), 1)
         return 1 + 4 * (t * t * (3 - 2 * t))
     }
+
+    /// The user's own pointer speed (Settings): 1 = as designed.
+    static var trackingSpeed: CGFloat {
+        trackingSpeed(saved: UserDefaults.standard.object(forKey: "trackingSpeed") as? Double)
+    }
+
+    static func trackingSpeed(saved: Double?) -> CGFloat { CGFloat(min(max(saved ?? 1, 0.5), 2)) }
 
     /// Pointer acceleration, in pointer points per finger point: slow, careful movement is finer
     /// than the finger (down to `precision`) so small controls can be hit; ordinary speed is 1:1;

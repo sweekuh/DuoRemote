@@ -1405,6 +1405,30 @@ final class VNCSession {
         return true
     }
 
+    /// Presses one of the user's own keys. Only while controlling, like every other key.
+    func run(_ shortcut: MacShortcut) {
+        guard canSendInput else { noteBlockedInput(); return }
+        if let app = shortcut.app {
+            Task { await openApp(named: app) }
+        } else if shortcut.locksMac {
+            lockMac()
+        } else if let key = ShortcutKey.code(shortcut.key) {
+            if key == .return, shortcut.modifiers.isEmpty { pressReturnKey(); return }
+            _ = chord(shortcut.modifiers.map(\.keyCode), key)
+        }
+    }
+
+    /// Dictate goes on in the other language. What was already said is typed first.
+    func switchDictationLanguage() {
+        DictationLanguage.usesSecond.toggle()
+        guard dictation.isOn else { return }
+        dictation.stop()
+        Task {
+            await dictation.waitUntilTyped()
+            if !dictation.isOn { toggleDictation() }
+        }
+    }
+
     /// This opens the launcher, not Skydive Voice itself. VNC cannot verify what opened.
     func openSkydiveForLiveMic() async -> Bool {
         guard !isDemo, skydiveShortcutOnAuthenticatedTailnet, canSendInput,

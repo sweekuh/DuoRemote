@@ -476,7 +476,12 @@ private struct SessionBar: View {
     @ViewBuilder private var keys: some View {
         if let split {
             FoldSplitRow(split: split) {
-                ScrollView(.horizontal) { KeyBarModifierKeys(session: session).padding(8) }
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        KeyBarShortcuts(session: session, coordinator: coordinator)
+                        KeyBarModifierKeys(session: session)
+                    }.padding(8)
+                }
                     .scrollIndicators(.hidden)
                     .fixedSize(horizontal: false, vertical: true)
             } right: {
@@ -490,7 +495,7 @@ private struct SessionBar: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
         } else {
-            KeyBar(session: session, keyboardShown: $keyboardShown) { EmptyView() }
+            KeyBar(session: session, coordinator: coordinator, keyboardShown: $keyboardShown) { EmptyView() }
         }
     }
 }
@@ -1031,6 +1036,8 @@ private struct ToastView: View {
 /// While dictating: what's heard (typed on the Mac once each phrase is final) and Stop.
 struct DictationBar: View {
     let session: VNCSession
+    @AppStorage(DictationLanguage.secondKey) private var second = ""
+    @AppStorage(DictationLanguage.usesSecondKey) private var usesSecond = false
 
     private var dictation: LiveDictation { session.dictation }
 
@@ -1046,6 +1053,16 @@ struct DictationBar: View {
                 .lineLimit(2)
                 .truncationMode(.head)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if failure == nil, !second.isEmpty {
+                let locale = usesSecond ? Locale(identifier: second) : .current
+                Button(DictationLanguage.code(locale)) { session.switchDictationLanguage() }
+                    .buttonStyle(.glass)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityLabel("Dictation language")
+                    .accessibilityValue(DictationLanguage.name(locale.identifier))
+                    .accessibilityHint("Switches to your other language")
+            }
             if failure == nil {
                 Button("Stop", systemImage: "stop.fill") { dictation.stop() }
                     .labelStyle(.iconOnly)

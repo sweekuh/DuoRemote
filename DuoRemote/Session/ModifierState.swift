@@ -7,7 +7,7 @@ enum InputMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-enum Modifier: CaseIterable, Hashable {
+enum Modifier: String, CaseIterable, Codable {
     case command, option, control, shift
 
     var keyCode: VNCKeyCode {
