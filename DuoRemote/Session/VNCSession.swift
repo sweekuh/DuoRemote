@@ -219,7 +219,8 @@ final class VNCSession {
             viewport.setContentSize(box.size)
             pointer = CGPoint(x: box.size.width / 2, y: box.size.height / 2)
             #if DEBUG
-            if let at = UserDefaults.standard.string(forKey: "demoPointer") { pointer = NSCoder.cgPoint(for: at) }
+            let args = ProcessInfo.processInfo.arguments
+            if let i = args.firstIndex(of: "-demoPointer"), i + 1 < args.count { pointer = NSCoder.cgPoint(for: args[i + 1]) }
             #endif
             // As if the whole screen had just drawn, dialog included.
             updates.reset(size: box.size)

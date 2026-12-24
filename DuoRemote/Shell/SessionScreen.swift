@@ -213,6 +213,7 @@ struct SessionScreen: View {
             #if DEBUG
             .task {
                 if ProcessInfo.processInfo.arguments.contains("-voiceDemo") { deckMode = .voice }
+                if ProcessInfo.processInfo.arguments.contains("-demoKeyboard") { keyboardShown = true }
                 if ProcessInfo.processInfo.arguments.contains("-demoZoom") {
                     try? await Task.sleep(for: .seconds(2))
                     session.toggleZoom()

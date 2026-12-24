@@ -27,6 +27,9 @@ enum DemoFramebuffer {
         #if DEBUG
         if let desktop = storeDesktop {
             desktop.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
+            if ProcessInfo.processInfo.arguments.contains("-demoDialog") {
+                drawDialog(in: CGRect(x: 1700, y: 500, width: 640, height: 560), app: "Reel Room")
+            }
             return SurfaceBox(surface: surface, size: CGSize(width: width, height: height))
         }
         #endif
@@ -76,7 +79,7 @@ enum DemoFramebuffer {
                                 allow: CGRect(x: 2030, y: 960, width: 274, height: 64))
 
     /// A privacy prompt like macOS's, for the pop-up helper to find.
-    private static func drawDialog(in r: CGRect) {
+    private static func drawDialog(in r: CGRect, app: String = "Photo Tidy") {
         UIColor.black.withAlphaComponent(0.25).setFill()
         UIBezierPath(roundedRect: r.offsetBy(dx: 0, dy: 12), cornerRadius: 36).fill()
         UIColor(white: 0.96, alpha: 1).setFill()
@@ -97,7 +100,7 @@ enum DemoFramebuffer {
                                                     .foregroundColor: UIColor.black, .paragraphStyle: centred]
         let body: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 24),
                                                    .foregroundColor: UIColor(white: 0.25, alpha: 1), .paragraphStyle: centred]
-        ("\u{201C}Photo Tidy\u{201D} would like to access files in your Documents folder." as NSString)
+        ("\u{201C}\(app)\u{201D} would like to access files in your Documents folder." as NSString)
             .draw(in: CGRect(x: r.minX + 40, y: r.minY + 176, width: r.width - 80, height: 90), withAttributes: title)
         ("Keeping app data separate makes it easier to manage your privacy and security." as NSString)
             .draw(in: CGRect(x: r.minX + 40, y: r.minY + 286, width: r.width - 80, height: 90), withAttributes: body)

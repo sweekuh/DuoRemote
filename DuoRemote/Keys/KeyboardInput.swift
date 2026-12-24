@@ -26,6 +26,8 @@ final class HardwareKeyboard {
         #if DEBUG
         // The simulator doesn't always report a keyboard: lets full screen be seen there.
         if ProcessInfo.processInfo.arguments.contains("-hardwareKeyboard") { return true }
+        // Or reports the Mac's own, which hides the deck.
+        if ProcessInfo.processInfo.arguments.contains("-noHardwareKeyboard") { return false }
         #endif
         return GCKeyboard.coalesced != nil
     }

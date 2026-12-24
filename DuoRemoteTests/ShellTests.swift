@@ -143,6 +143,8 @@ struct StoreRenderTests {
         ] {
             defaults.set("\(desktops)/desktop-\(desktop).jpg", forKey: "demoDesktop")
             let picture = try #require(DemoFramebuffer.storeDesktop)
+            // Dusk, whatever the time is now: before the deck is made, and again before the picture.
+            SkyTheme.shared.refresh(now: dusk)
             HardwareKeyboard.shared.setConnectedForTesting(!folded)
             let store = HostStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
             let coordinator = SessionCoordinator(store: store)
@@ -157,11 +159,22 @@ struct StoreRenderTests {
             let window = UIWindow(frame: CGRect(origin: .zero, size: size))
             window.rootViewController = host
             window.makeKeyAndVisible()
+            host.view.frame = window.bounds
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            // The simulator reports the Mac's keyboard a moment after launch.
+            try await Task.sleep(for: .seconds(1))
+            HardwareKeyboard.shared.setConnectedForTesting(!folded)
             // Long enough for full screen to fade its buttons.
             try await Task.sleep(for: .seconds(7))
+            SkyTheme.shared.refresh(now: dusk)
 
             // Metal content isn't in a view snapshot: put the same desktop where the viewport draws it.
-            let canvas = try #require(canvas(in: host.view))
+            // Entering laptop pose leaves the first canvas behind for a while: take the one laid out for it.
+            let canvas = try #require(canvases(in: window).min { $0.bounds.height < $1.bounds.height })
+            session.display = canvas
+            canvas.setNeedsLayout()
+            canvas.layoutIfNeeded()
             let shown = session.viewport.contentFrame
             #expect(shown.width > 0 && shown.intersects(canvas.bounds))
             let holder = CALayer(), mac = CALayer()
@@ -185,12 +198,17 @@ struct StoreRenderTests {
         }
     }
 
-    private func canvas(in view: UIView) -> RemoteCanvasView? {
-        if let view = view as? RemoteCanvasView { return view }
-        for child in view.subviews {
-            if let found = canvas(in: child) { return found }
-        }
-        return nil
+    private var dusk: Date {
+        let day = Calendar.current.startOfDay(for: .now)
+        let sunny = stride(from: 12.0, through: 23, by: 0.1).map { day.addingTimeInterval($0 * 3600) }
+        return sunny.first {
+            SkyTheme.shared.refresh(now: $0)
+            return SkyTheme.shared.elevation < 3
+        } ?? day
+    }
+
+    private func canvases(in view: UIView) -> [RemoteCanvasView] {
+        (view as? RemoteCanvasView).map { [$0] } ?? view.subviews.flatMap(canvases)
     }
 }
 #endif
