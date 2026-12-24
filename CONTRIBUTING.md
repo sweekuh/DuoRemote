@@ -12,6 +12,10 @@ Thanks for taking a look. This started as a personal app, so support is best-eff
 
 See **Building** in the [README](README.md). Run the tests with ⌘U before opening a pull request.
 
+Without a Mac, `dagger check` ([Dagger](https://docs.dagger.io), needs Docker) runs the tests that don't need iOS, checks the App Store text
+and makes sure no signing team is committed. It can't build the app, so it doesn't replace ⌘U. When it says a declaration
+or test is missing, update the lists in `tools/linux/assemble.py`.
+
 ## Code style
 
 - Swift 6, with the main actor as the default isolation. Use `@Observable`, not `ObservableObject`.

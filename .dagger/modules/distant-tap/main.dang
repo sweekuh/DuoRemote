@@ -1,0 +1,48 @@
+"""
+What can be checked without Xcode. The app itself builds and runs only on a Mac: see CONTRIBUTING.md.
+"""
+type DistantTap {
+  """
+  Run the tests of the platform-free code (password policy, gestures, viewport, keys, pop-ups) on Linux.
+  """
+  pub logicTests(ws: Workspace!): Void @check {
+    let package = container
+      .from("python:3.14-alpine")
+      .withMountedDirectory("/repo", ws.directory("/", include: ["DuoRemote/**/*.swift", "DuoRemoteTests", "Vendor", "tools/linux"]))
+      .withExec(["python3", "/repo/tools/linux/assemble.py", "/repo", "/package"])
+      .directory("/package")
+    container
+      .from("swift:6.4.4")
+      .withDirectory("/package", package)
+      .withWorkdir("/package")
+      .withExec(["swift", "test"])
+      .sync
+    null
+  }
+
+  """
+  The App Store text fits Apple's limits.
+  """
+  pub storeListing(ws: Workspace!): Void @check {
+    container
+      .from("python:3.14-alpine")
+      .withMountedDirectory("/repo", ws.directory("/", include: ["docs/APP-STORE.md", "tools/store/check.py"]))
+      .withWorkdir("/repo")
+      .withExec(["python3", "tools/store/check.py"])
+      .sync
+    null
+  }
+
+  """
+  No signing team is committed. (It belongs in Config/Local.xcconfig, which Git ignores.)
+  """
+  pub noSigningTeam(ws: Workspace!): Void @check {
+    container
+      .from("python:3.14-alpine")
+      .withMountedDirectory("/repo", ws.directory("/", include: ["Config/DuoRemote.xcconfig", "DuoRemote.xcodeproj/project.pbxproj"]))
+      .withWorkdir("/repo")
+      .withExec(["sh", "-c", "! grep -nE 'DEVELOPMENT_TEAM *= *\"?[A-Z0-9]{10}' Config/DuoRemote.xcconfig DuoRemote.xcodeproj/project.pbxproj"])
+      .sync
+    null
+  }
+}
