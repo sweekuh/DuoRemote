@@ -228,6 +228,12 @@ struct DeckHeader: View {
 
     private var accessories: some View {
         HStack(spacing: 4) {
+            // The phone's key row has its own.
+            if laptop {
+                ShortcutsButton(session: session, coordinator: coordinator) {
+                    Image(systemName: "square.grid.2x2").foregroundStyle(.tint).frame(width: 44, height: 44).contentShape(.rect)
+                }
+            }
             if let keysHidden {
                 Button(keysHidden.wrappedValue ? "Show keys" : "Bigger trackpad",
                        systemImage: keysHidden.wrappedValue ? "keyboard" : "rectangle.expand.vertical") {

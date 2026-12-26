@@ -145,6 +145,16 @@ final class SessionCoordinator {
         activeHost = host
     }
 
+    /// The user's own keys for the active Mac.
+    var shortcuts: [MacShortcut] { activeHost?.shortcuts ?? MacShortcut.starters }
+
+    func setShortcuts(_ shortcuts: [MacShortcut]) {
+        guard var host = activeHost.map({ store.host(withID: $0.id) ?? $0 }) else { return }
+        host.shortcuts = shortcuts
+        store.update(host)   // the demo isn't saved: its keys last as long as it's open
+        activeHost = host
+    }
+
     /// User-initiated disconnect.
     func disconnect() {
         cancelTasks()

@@ -12,6 +12,8 @@ struct Host: Identifiable, Codable, Hashable {
     var lastConnected: Date?
     /// Per-Mac scroll speed; nil = use the global default (Settings).
     var scrollSpeed: Double?
+    /// The user's own keys for this Mac; nil = the starters.
+    var shortcuts: [MacShortcut]?
     /// Send the password even when the Mac isn't reached through Tailscale, or asks for a plain
     /// VNC password instead of a macOS sign-in.
     var allowOutsideTailscale = false
@@ -37,6 +39,8 @@ struct Host: Identifiable, Codable, Hashable {
         symbol = try c.decodeIfPresent(String.self, forKey: .symbol)
         lastConnected = try c.decodeIfPresent(Date.self, forKey: .lastConnected)
         scrollSpeed = try c.decodeIfPresent(Double.self, forKey: .scrollSpeed)
+        // A set this version can't read costs the keys, not the saved Mac.
+        shortcuts = try? c.decodeIfPresent([MacShortcut].self, forKey: .shortcuts)
         allowOutsideTailscale = try c.decodeIfPresent(Bool.self, forKey: .allowOutsideTailscale) ?? false
     }
 

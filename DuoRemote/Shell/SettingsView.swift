@@ -1,3 +1,4 @@
+import Speech
 import SwiftUI
 
 /// App settings. Values live in UserDefaults; sessions read them when they start.
@@ -10,6 +11,12 @@ struct SettingsView: View {
     @AppStorage("popupHelper") private var popupHelper = true
     @AppStorage("effectsEnabled") private var effectsEnabled = true
     @AppStorage("skyTheme") private var skyTheme = true
+
+    @AppStorage("trackingSpeed") private var trackingSpeed = 1.0
+    @AppStorage(DictationLanguage.secondKey) private var secondLanguage = ""
+    @State private var languages: [String] = []
+    @State private var lockRefused = false
+    private let owner = OwnerCheck.current()
 
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -44,6 +51,12 @@ struct SettingsView: View {
                     }
                     Toggle("Natural scrolling", isOn: Binding(get: { !invertScroll }, set: { invertScroll = !$0 }))
                     VStack(alignment: .leading) {
+                        Text("Tracking speed: \(trackingSpeed, format: .number.precision(.fractionLength(0...2)))×")
+                        Slider(value: $trackingSpeed, in: 0.5...2, step: 0.25) { Text("Tracking speed") }
+                        Text("How far the pointer goes for each finger movement on a trackpad.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading) {
                         Text("Default scroll speed: \(scrollSpeed, format: .number.precision(.fractionLength(1)))×")
                         Slider(value: $scrollSpeed, in: 1...5, step: 0.25)
                         Text("Used for new connections. Each Mac can have its own speed: ••• → Scroll speed while connected.")
@@ -58,6 +71,26 @@ struct SettingsView: View {
                     Text("Controls")
                 } footer: {
                     Text("Natural scrolling moves content with your finger. Scrolling changes apply to the next connection; the switches apply right away.")
+                }
+
+                Section {
+                    Picker("Second language", selection: $secondLanguage) {
+                        Text("None").tag("")
+                        ForEach(languages, id: \.self) { Text(DictationLanguage.name($0)).tag($0) }
+                    }
+                } header: {
+                    Text("Dictate")
+                } footer: {
+                    Text("Dictate uses this \(AppInfo.device)\u{2019}s language. With a second one, a button in the dictation bar switches between them.")
+                }
+
+                Section {
+                    Toggle("Lock \(AppInfo.name)", isOn: Binding(get: { AppLock.shared.isOn }, set: { on in
+                        Task { lockRefused = !(await AppLock.shared.setOn(on)) }
+                    }))
+                } footer: {
+                    Text(lockRefused ? "Not changed: \(owner.name) didn\u{2019}t confirm it\u{2019}s you."
+                         : "Asks for \(owner.name) when you open the app or come back to it.")
                 }
 
                 Section("Privacy") {
@@ -80,6 +113,11 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .task {
+                let all = await DictationTranscriber.supportedLocales.map(\.identifier)
+                languages = Set(all + (secondLanguage.isEmpty ? [] : [secondLanguage]))
+                    .sorted { DictationLanguage.name($0).localizedStandardCompare(DictationLanguage.name($1)) == .orderedAscending }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

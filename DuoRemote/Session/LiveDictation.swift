@@ -64,6 +64,11 @@ final class LiveDictation {
         end(typingWhatWasSaid: false)
     }
 
+    /// After `stop()`: waits for the last phrase, but not for long.
+    func waitUntilTyped() async {
+        for _ in 0..<40 where run != nil { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
     func clearFailure() {
         if case .failed = state { state = .off }
     }
@@ -110,7 +115,7 @@ final class LiveDictation {
             return
         }
         guard live(), state == .starting else { return }
-        guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: .current) else {
+        guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: DictationLanguage.current) else {
             if live() { fail("Dictation isn't available in your language.") }
             return
         }
@@ -229,6 +234,27 @@ nonisolated enum DictationAudioPolicy {
 
     static func configurationNotice(engineRunning: Bool) -> String? {
         engineRunning ? nil : "The iPhone's audio changed, so dictation stopped. Tap Dictate to go on."
+    }
+}
+
+/// Dictate's language: the phone's, or a second one chosen in Settings.
+enum DictationLanguage {
+    static let secondKey = "secondDictationLanguage"
+    static let usesSecondKey = "usesSecondDictationLanguage"
+
+    /// Empty = none.
+    static var second: String { UserDefaults.standard.string(forKey: secondKey) ?? "" }
+    static var usesSecond: Bool {
+        get { !second.isEmpty && UserDefaults.standard.bool(forKey: usesSecondKey) }
+        set { UserDefaults.standard.set(newValue, forKey: usesSecondKey) }
+    }
+    static var current: Locale { usesSecond ? Locale(identifier: second) : .current }
+
+    /// "EN", for a small button.
+    static func code(_ locale: Locale) -> String { (locale.language.languageCode?.identifier ?? "?").uppercased() }
+
+    static func name(_ identifier: String) -> String {
+        Locale.current.localizedString(forIdentifier: identifier) ?? identifier
     }
 }
 

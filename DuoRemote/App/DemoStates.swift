@@ -4,7 +4,7 @@ import Foundation
 /// Screenshot states for design reviews: `-demoState <name>` opens one screen offline. The Macs
 /// are made up and use the reserved `.invalid` domain, so nothing is ever looked up or sent.
 enum DemoState: String, CaseIterable {
-    case hosts, empty, addMac
+    case hosts, empty, addMac, settings
     case signIn, signInRefused, outside
     case tailscaleOff, notFound, authFailed, network
     case observing, controlling, blocked
@@ -37,7 +37,7 @@ enum DemoState: String, CaseIterable {
     func apply(to coordinator: SessionCoordinator) {
         let mac = Self.sampleHosts[0]
         switch self {
-        case .hosts, .empty, .addMac: break
+        case .hosts, .empty, .addMac, .settings: break
         case .signIn: coordinator.demoPrompt(mac)
         case .signInRefused: coordinator.demoPrompt(mac, refusedUsername: mac.username)
         case .outside: coordinator.demoPrompt(mac, outsideAddress: "192.168.1.24")

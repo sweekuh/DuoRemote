@@ -105,3 +105,144 @@ struct LaptopKeysTests {
         #expect(TypingGuard.wakes(from: .zero, to: CGPoint(x: 20, y: 0)))
     }
 }
+
+@MainActor
+struct MacShortcutTests {
+    @Test func combinationsReadAsMacOSWritesThem() {
+        #expect(MacShortcut(modifiers: [.command, .shift, .control, .option], key: "k").combination == "⌃⌥⇧⌘K")
+        #expect(MacShortcut(modifiers: [.control], key: "up").combination == "⌃↑")
+        #expect(MacShortcut(modifiers: [.command], key: "z").title == "⌘Z")
+        #expect(MacShortcut(label: "Undo", modifiers: [.command], key: "z").title == "Undo")
+        #expect(MacShortcut(app: "Safari").title == "Safari")
+    }
+
+    @Test func keysAreSentWithoutShift() {
+        #expect(ShortcutKey.code("l") == VNCKeyCode(asciiCharacter: UInt8(ascii: "l")))
+        #expect(ShortcutKey.code("L") == VNCKeyCode(asciiCharacter: UInt8(ascii: "l")))
+        #expect(ShortcutKey.code("f5") == VNCKeyCode.f5)
+        for bad in ["", "ab", "é", "\n", " ", "👍"] { #expect(ShortcutKey.code(bad) == nil) }
+    }
+
+    @Test func everyReadyMadeShortcutWorks() {
+        let all = MacShortcut.starters + MacShortcut.suggestions
+        for shortcut in all { #expect(shortcut.isUsable) }
+        #expect(Set(all.map(\.combination)).count == all.count)
+        #expect(!MacShortcut().isUsable)
+        #expect(!MacShortcut(app: "  ").isUsable)
+    }
+
+    @Test func onlyControlCommandQLocks() {
+        #expect(MacShortcut(modifiers: [.control, .command], key: "q").locksMac)
+        #expect(!MacShortcut(modifiers: [.command], key: "q").locksMac)
+        #expect(!MacShortcut(modifiers: [.control, .command, .shift], key: "q").locksMac)
+    }
+
+    @Test func eachMacKeepsItsOwnAcrossLaunches() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = HostStore(fileURL: url)
+        var one = Host(name: "One", hostname: "one", username: "a")
+        one.shortcuts = [MacShortcut(label: "Tab", modifiers: [.command], key: "t"), MacShortcut(app: "Safari")]
+        store.add(one)
+        store.add(Host(name: "Two", hostname: "two", username: "a"))
+        let again = HostStore(fileURL: url)
+        #expect(again.hosts[0].shortcuts == one.shortcuts)
+        #expect(again.hosts[1].shortcuts == nil)
+    }
+
+    @Test func unreadableShortcutsDontLoseTheMac() throws {
+        let json = #"{"name":"One","hostname":"one","shortcuts":[{"modifiers":["hyper"]}]}"#
+        let host = try JSONDecoder().decode(Host.self, from: Data(json.utf8))
+        #expect(host.name == "One")
+        #expect(host.shortcuts == nil)
+    }
+
+    @Test func demoKeysCanBeEdited() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let c = SessionCoordinator(store: HostStore(fileURL: url))
+        c.openDemo()
+        #expect(c.shortcuts == MacShortcut.starters)
+        c.setShortcuts([])
+        #expect(c.shortcuts.isEmpty)
+        #expect(c.store.hosts.isEmpty)
+        c.disconnect()
+    }
+
+    @Test func trackingSpeedStaysInRange() {
+        #expect(InputController.trackingSpeed(saved: nil) == 1)
+        #expect(InputController.trackingSpeed(saved: 0) == 0.5)
+        #expect(InputController.trackingSpeed(saved: 1.5) == 1.5)
+        #expect(InputController.trackingSpeed(saved: 9) == 2)
+    }
+
+    @Test func dictationLanguageCodes() {
+        #expect(DictationLanguage.code(Locale(identifier: "es_MX")) == "ES")
+        #expect(DictationLanguage.code(Locale(identifier: "en_US")) == "EN")
+    }
+}
+
+@MainActor
+struct AppLockTests {
+    private final class Owner {
+        var answer: AppLock.Answer = .confirmed
+        var asked = 0
+        var before: (() -> Void)?
+        func reply(_ reason: String) async -> AppLock.Answer { asked += 1; before?(); return answer }
+    }
+
+    private func make(on: Bool, _ owner: Owner) throws -> AppLock {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        defaults.set(on, forKey: "lockApp")
+        return AppLock(defaults: defaults, ask: owner.reply)
+    }
+
+    @Test func offNeverLocksOrAsks() async throws {
+        let owner = Owner(), lock = try make(on: false, owner)
+        lock.enteredBackground()
+        await lock.becameActive()
+        #expect(!lock.isLocked)
+        #expect(owner.asked == 0)
+    }
+
+    @Test func locksAtLaunchAndAfterTheBackground() async throws {
+        let owner = Owner(), lock = try make(on: true, owner)
+        #expect(lock.isLocked)
+        await lock.becameActive()
+        #expect(!lock.isLocked)
+        lock.enteredBackground()
+        #expect(lock.isLocked)
+    }
+
+    @Test func aRefusalStaysLockedAndIsntAskedAgainByItself() async throws {
+        let owner = Owner(), lock = try make(on: true, owner)
+        owner.answer = .refused
+        await lock.becameActive()
+        await lock.becameActive()   // Face ID going away makes the app active again
+        #expect(lock.isLocked)
+        #expect(owner.asked == 1)
+        owner.answer = .confirmed
+        await lock.unlock()
+        #expect(!lock.isLocked)
+    }
+
+    @Test func aYesFromBeforeTheBackgroundDoesntOpenIt() async throws {
+        let owner = Owner(), lock = try make(on: true, owner)
+        owner.before = { lock.enteredBackground() }
+        await lock.becameActive()
+        #expect(lock.isLocked)
+    }
+
+    @Test func changingTheSettingNeedsTheOwner() async throws {
+        let owner = Owner(), lock = try make(on: false, owner)
+        owner.answer = .refused
+        #expect(await lock.setOn(true) == false)
+        owner.answer = .noPasscode
+        #expect(await lock.setOn(true) == false)
+        #expect(!lock.isOn)
+        owner.answer = .confirmed
+        #expect(await lock.setOn(true))
+        owner.answer = .refused
+        #expect(await lock.setOn(false) == false)
+        #expect(lock.isOn)
+    }
+}

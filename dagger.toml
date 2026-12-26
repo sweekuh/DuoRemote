@@ -1,0 +1,4 @@
+[modules]
+
+[modules.distant-tap]
+source = ".dagger/modules/distant-tap"

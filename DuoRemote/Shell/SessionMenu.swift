@@ -14,6 +14,10 @@ struct SessionMenu: View {
     @State private var showOpenApp = false
     @State private var confirmDisconnect = false
 
+    private var otherMacs: [Host] {
+        session.isDemo ? [] : coordinator.store.hosts.filter { $0.id != coordinator.activeHost?.id }
+    }
+
     private func openCopyText() {
         if let img = session.visibleSnapshot() { liveText = LiveTextImage(image: img) }
     }
@@ -25,6 +29,13 @@ struct SessionMenu: View {
             Section {
                 Button("Open an app…", systemImage: "magnifyingglass") { showOpenApp = true }
                 Button("Lock the Mac", systemImage: "lock") { session.lockMac() }
+            }
+            if !otherMacs.isEmpty {
+                Menu("Switch Mac", systemImage: "arrow.left.arrow.right") {
+                    ForEach(otherMacs) { host in
+                        Button(host.name, systemImage: host.symbolName) { coordinator.connect(host) }
+                    }
+                }
             }
             Picker("When I touch the screen", selection: $session.inputMode) {
                 Label("Move the pointer", systemImage: "rectangle.and.hand.point.up.left").tag(InputMode.trackpad)

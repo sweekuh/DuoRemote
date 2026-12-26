@@ -86,6 +86,9 @@ struct HostsListView: View {
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            #if DEBUG
+            .onAppear { if DemoState.current == .settings { showSettings = true } }
+            #endif
             .sheet(isPresented: $showWelcome, onDismiss: { hasSeenWelcome = true }) {
                 WelcomeSheet { showWelcome = false }
             }
