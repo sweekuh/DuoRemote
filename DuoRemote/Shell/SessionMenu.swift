@@ -412,6 +412,7 @@ struct VoiceDeck: View {
         if session.voicePreparation.stage == .opening { return "Opening Skydive · phone mic off" }
         switch session.liveMic.state {
         case .off: return "Phone microphone off"
+        case .connecting where session.liveMic.isResuming: return "Link dropped · reconnecting, phone mic off"
         case .connecting: return "Connecting · phone mic off"
         case .live where !session.liveMic.hasSentAudio: return "Mic on · waiting for the first audio frame"
         case .live: return "Sending iPhone audio to \(coordinator.activeHost?.name ?? "the Mac")"
@@ -523,7 +524,7 @@ struct CompactAudioStatus: View {
         if session.liveMic.hasSession || session.voicePermissionPending || session.voiceStartPending || session.voicePreparation.stage == .opening {
             HStack(spacing: 8) {
                 Button(action: showVoice) {
-                    Label(session.liveMic.state == .muted ? "Phone mic muted" : session.liveMic.hasSentAudio ? "Audio → \(destination)" : "Preparing audio → \(destination)", systemImage: "mic")
+                    Label(session.liveMic.state == .muted ? "Phone mic muted" : session.liveMic.hasSentAudio ? "Audio → \(destination)" : session.liveMic.isResuming ? "Reconnecting audio → \(destination)" : "Preparing audio → \(destination)", systemImage: "mic")
                         .font(.caption.weight(.semibold))
                         .frame(minHeight: 44)
                 }

@@ -175,9 +175,14 @@ final class SessionCoordinator {
     // MARK: Live microphone
 
     func liveMicAllowed(for session: VNCSession, hostID: UUID) -> Bool {
+        session.canSendInput && liveMicMayContinue(for: session, hostID: hostID)
+    }
+
+    /// Once started, a change of the Mac's screen size doesn't end the audio.
+    func liveMicMayContinue(for session: VNCSession, hostID: UUID) -> Bool {
         phase == .active && active === session && activeHost?.id == hostID
             && store.host(withID: hostID) != nil && !session.isDemo && activeOverTailscale
-            && session.status == .connected && session.canSendInput && !session.dictation.isOn
+            && session.isControlling && !session.dictation.isOn
             && !session.liveMicBlockedByKnownLock
     }
 
@@ -252,13 +257,13 @@ final class SessionCoordinator {
             return false
         }
         session.liveMic.start(destination: link) { [weak self, weak session] in
-            guard let self, let session, self.liveMicAllowed(for: session, hostID: hostID) else { return false }
+            guard let self, let session, self.liveMicMayContinue(for: session, hostID: hostID) else { return false }
             let route = await Tailnet.route(to: name, port: UInt16(link.endpoint.port ?? 443))
-            guard self.liveMicAllowed(for: session, hostID: hostID) else { return false }
+            guard self.liveMicMayContinue(for: session, hostID: hostID) else { return false }
             return route == .tailnet(checkedAddress) && self.activeCheckedAddress == checkedAddress
         } mayCapture: { [weak self, weak session] in
             guard let self, let session else { return false }
-            return self.liveMicAllowed(for: session, hostID: hostID) && self.activeCheckedAddress == checkedAddress
+            return self.liveMicMayContinue(for: session, hostID: hostID) && self.activeCheckedAddress == checkedAddress
         }
         return true
     }

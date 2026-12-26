@@ -230,6 +230,11 @@ nonisolated enum LiveMicAudioPolicy {
         return input
     }
 
+    /// A reopened link may only carry the microphone this start began with.
+    static func resumeStopReason(began: LiveMicInputIdentity?, now: LiveMicInputIdentity) -> StopReason? {
+        began == nil || began == now ? nil : .audioRouteChanged
+    }
+
     static func inputStopReason(captured: LiveMicInputIdentity, after: LiveMicInputIdentity?,
                                 check: LiveMicLifecycle.InputCheck) -> StopReason? {
         guard let after else { return .audioRouteUnverified(check) }
@@ -333,6 +338,8 @@ nonisolated struct LiveMicLifecycle {
 
         static func transport(closeCode: URLSessionWebSocketTask.CloseCode, error: (any Error)?) -> Self {
             if closeCode != .invalid { return .remoteSocketClosed(code: closeCode.rawValue) }
+            // A socket that dies while in use often reports a plain POSIX error.
+            if let error = error as NSError?, error.domain == NSPOSIXErrorDomain { return .networkError(code: error.code) }
             if let error = error as? URLError {
                 switch error.code {
                 case .notConnectedToInternet, .networkConnectionLost, .timedOut,
@@ -408,6 +415,14 @@ nonisolated struct LiveMicLifecycle {
         return true
     }
 
+    /// Replaces a dropped attempt with a fresh one, so late callbacks from the old one are ignored.
+    mutating func resume(from attempt: Int) -> Int? {
+        guard isCurrent(attempt) else { return nil }
+        generation += 1
+        state = .connecting
+        return generation
+    }
+
     /// The first stop wins. Repeated teardown may dismiss an error, but keeps its cause.
     mutating func end(_ next: State, reason: StopReason, attempt: Int? = nil) -> Bool {
         if let attempt, !isCurrent(attempt) { return false }
@@ -422,6 +437,46 @@ nonisolated struct LiveMicLifecycle {
     }
 }
 
+/// Whether a link that dropped by itself should be opened again. Only after it has carried this
+/// start's audio, only for causes that can pass, and only for a while.
+nonisolated struct LiveMicRecovery {
+    typealias StopReason = LiveMicLifecycle.StopReason
+
+    static let patience = Duration.seconds(60)
+    /// A link that keeps dropping sooner than this counts as one failure, so it can't flap forever.
+    static let settled = Duration.seconds(10)
+
+    private var liveSince: ContinuousClock.Instant?
+    private var failingSince: ContinuousClock.Instant?
+    private var tries = 0
+
+    mutating func wentLive(at now: ContinuousClock.Instant) { liveSince = now }
+
+    mutating func delay(after reason: StopReason, at now: ContinuousClock.Instant) -> Duration? {
+        guard Self.canPass(reason), liveSince != nil || failingSince != nil else { return nil }
+        if let liveSince, now - liveSince >= Self.settled {
+            failingSince = nil
+            tries = 0
+        }
+        liveSince = nil
+        let since = failingSince ?? now
+        failingSince = since
+        guard now - since < Self.patience else { return nil }
+        tries += 1
+        return tries == 1 ? .milliseconds(300) : .seconds(min(tries - 1, 5))
+    }
+
+    /// Anything the user, the Mac's lock or iOS decided stays stopped.
+    static func canPass(_ reason: StopReason) -> Bool {
+        switch reason {
+        case .remoteSocketClosed(code: 1003): false
+        case .remoteSocketClosed, .networkError, .receiverBusy, .receiverUnreachable, .receiverNotReady,
+             .receiverHandshakeTimedOut, .peerUnverified: true
+        default: false
+        }
+    }
+}
+
 @Observable final class LiveMicrophone {
     typealias State = LiveMicLifecycle.State
     typealias StopReason = LiveMicLifecycle.StopReason
@@ -431,6 +486,8 @@ nonisolated struct LiveMicLifecycle {
     var isOn: Bool { lifecycle.isOn }
     var hasSession: Bool { isOn || state == .muted }
     private(set) var hasSentAudio = false
+    /// The link dropped and is being opened again; the phone's microphone is off meanwhile.
+    private(set) var isResuming = false
     private(set) var intentGeneration = 0
     var lastStopReason: StopReason? { lifecycle.lastStopReason }
     private var stopNoticeDismissed = false
@@ -441,6 +498,15 @@ nonisolated struct LiveMicLifecycle {
         return nil
     }
 
+    private struct Request {
+        let destination: LiveMicDestination
+        let stillAllowed: () async -> Bool
+        let mayCapture: () -> Bool
+    }
+    @ObservationIgnored private var request: Request?
+    @ObservationIgnored private var recovery = LiveMicRecovery()
+    @ObservationIgnored private var beganWith: LiveMicInputIdentity?
+    @ObservationIgnored private var interruption: NSObjectProtocol?
     @ObservationIgnored private var run: Task<Void, Never>?
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var closed: Task<Void, Never>?
@@ -478,7 +544,30 @@ nonisolated struct LiveMicLifecycle {
                mayCapture: @escaping () -> Bool) {
         guard let current = lifecycle.begin() else { return }
         stopNoticeDismissed = false
-        run = Task { [weak self] in await self?.run(destination, current: current, stillAllowed: stillAllowed, mayCapture: mayCapture) }
+        recovery = LiveMicRecovery()
+        let request = Request(destination: destination, stillAllowed: stillAllowed, mayCapture: mayCapture)
+        self.request = request
+        open(request, current: current)
+    }
+
+    private func open(_ request: Request, current: Int, after delay: Duration = .zero) {
+        run = Task { [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled else { return }
+            await self?.run(request.destination, current: current, stillAllowed: request.stillAllowed,
+                            mayCapture: request.mayCapture)
+        }
+    }
+
+    /// True if the drop is being recovered. Opening again repeats every route and token check.
+    private func resume(after reason: StopReason, attempt: Int) -> Bool {
+        guard let request, lifecycle.isCurrent(attempt),
+              let delay = recovery.delay(after: reason, at: .now),
+              let next = lifecycle.resume(from: attempt) else { return false }
+        closeLink()
+        isResuming = true
+        open(request, current: next, after: delay)
+        return true
     }
 
     func stop() { stop(reason: .explicitStop) }
@@ -522,7 +611,7 @@ nonisolated struct LiveMicLifecycle {
         guard isCurrent(current) else { return }
         let allowed = await stillAllowed()
         guard isCurrent(current) else { return }
-        guard allowed else { end(.failed("The microphone link must reach this Mac over Tailscale."), reason: .peerUnverified, current: current); return }
+        guard allowed else { endUnverified(current, mayCapture: mayCapture); return }
 
         guard await recordingPermission() else {
             if isCurrent(current) { end(.failed("Allow microphone access in iPhone Settings."), reason: .permissionDenied, current: current) }
@@ -531,7 +620,7 @@ nonisolated struct LiveMicLifecycle {
         guard isCurrent(current) else { return }
         let routeStillAllowed = await stillAllowed()
         guard isCurrent(current) else { return }
-        guard routeStillAllowed else { end(.failed("The microphone link must reach this Mac over Tailscale."), reason: .peerUnverified, current: current); return }
+        guard routeStillAllowed else { endUnverified(current, mayCapture: mayCapture); return }
 
         let (opening, openSignal) = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingNewest(1))
         let delegate = MicSocketDelegate(opened: openSignal)
@@ -593,6 +682,8 @@ nonisolated struct LiveMicLifecycle {
                 return
             }
             guard isCurrent(current), lifecycle.markLive(current) else { return }
+            recovery.wentLive(at: .now)
+            isResuming = false
             var pacer = LiveMicPacer()
             for await frame in frames {
                 guard isCurrent(current) else { return }
@@ -613,6 +704,12 @@ nonisolated struct LiveMicLifecycle {
             if isCurrent(current) { end(.failed("Live microphone stopped. Tap to start again."),
                                         reason: .transport(closeCode: socket.closeCode, error: error), current: current) }
         }
+    }
+
+    /// A lost route can come back; lost control or a locked Mac must not turn the mic on later.
+    private func endUnverified(_ current: Int, mayCapture: () -> Bool) {
+        end(.failed("The microphone link must reach this Mac over Tailscale."),
+            reason: mayCapture() ? .peerUnverified : .eligibilityLost, current: current)
     }
 
     private func inputVerdict(for frame: TimedMicFrame) -> LiveMicInputGuard.Verdict {
@@ -655,16 +752,17 @@ nonisolated struct LiveMicLifecycle {
         } catch { throw StopReason.activationFailed }
         audioSessionActive = true
         let center = NotificationCenter.default
-        observers = [
-            center.addObserver(forName: AVAudioSession.interruptionNotification, object: audio, queue: .main) { [weak self] notification in
+        if interruption == nil {
+            let intent = intentGeneration
+            interruption = center.addObserver(forName: AVAudioSession.interruptionNotification, object: audio, queue: .main) { [weak self] notification in
                 let type = (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
                 MainActor.assumeIsolated {
-                    guard let self, self.lifecycle.isCurrent(current),
+                    guard let self, self.isOn, self.intentGeneration == intent,
                           let reason = LiveMicAudioPolicy.interruptionStopReason(type: type) else { return }
-                    self.end(.off, reason: reason, current: current)
+                    self.end(.off, reason: reason)
                 }
-            },
-        ]
+            }
+        }
         let activated = Self.inputPorts(audio.currentRoute)
         let engine = AVAudioEngine()
         let node = engine.inputNode
@@ -679,6 +777,8 @@ nonisolated struct LiveMicLifecycle {
             atNode = Self.inputPorts(audio.currentRoute)
         }
         let capturedInput = try LiveMicAudioPolicy.startupInput(activated: activated, atNode: atNode)
+        if let reason = LiveMicAudioPolicy.resumeStopReason(began: beganWith, now: capturedInput) { throw reason }
+        beganWith = capturedInput
         guard let converter = MicConverter(from: from) else { throw StopReason.invalidFormat }
         inputGuard = LiveMicInputGuard(captured: capturedInput)
         // AVAudioNode supports 100–400 ms taps. One minimum-size tap spans five wire frames.
@@ -747,8 +847,22 @@ nonisolated struct LiveMicLifecycle {
     }
 
     private func end(_ next: State, reason: StopReason, current: Int? = nil) {
+        if let current, resume(after: reason, attempt: current) { return }
         guard lifecycle.end(next, reason: reason, attempt: current) else { return }
         stopNoticeDismissed = false
+        request = nil
+        isResuming = false
+        beganWith = nil
+        closeLink()
+        if let interruption { NotificationCenter.default.removeObserver(interruption) }
+        interruption = nil
+        if audioSessionActive { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        audioSessionActive = false
+    }
+
+    /// Stops capture and closes the socket. The audio session stays active for a reconnect, because
+    /// iOS reports a call only to an active session, and a call must end this start.
+    private func closeLink() {
         settlingAttempt = nil
         inputGuard = nil
         hasSentAudio = false
@@ -769,7 +883,5 @@ nonisolated struct LiveMicLifecycle {
             engine.inputNode.removeTap(onBus: 0)
         }
         engine = nil
-        if audioSessionActive { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
-        audioSessionActive = false
     }
 }
